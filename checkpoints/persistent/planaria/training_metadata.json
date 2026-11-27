@@ -1,0 +1,24 @@
+{
+  "training": {
+    "training_iterations": 8000,
+    "pool_size": 1024,
+    "batch_size": 8,
+    "train_steps_min": 64,
+    "train_steps_max": 96,
+    "update_probability": 0.5,
+    "damage_samples": 0,
+    "learning_rate": 0.002,
+    "lr_decay_step": 2000,
+    "lr_decay_factor": 0.1,
+    "mode": "persistent"
+  },
+  "seed": 0,
+  "device": "mps",
+  "target_sha256": "31c86c4bf1ba8b88c1921d9a64082512078ab7f948d51b6438ec396540bf1638",
+  "checkpoint_sha256": "d9cd4d1d4276f1dfe0da681bc6dd8b5d1880b97a41a16fa22f6d7b86a65d68ea",
+  "torch": "2.14.0",
+  "channels": 16,
+  "hidden_size": 128,
+  "target_size": 40,
+  "padding": 16
+}

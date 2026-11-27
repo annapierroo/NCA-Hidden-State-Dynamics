@@ -1,0 +1,125 @@
+{
+  "protocol": "experiment_3_translation_only_v1",
+  "manipulation": "insertion",
+  "model": {
+    "channels": 16,
+    "hidden_size": 128,
+    "target_size": 40,
+    "padding": 16,
+    "fire_rate": 0.5,
+    "beta": 0.1,
+    "alpha_threshold": 0.1,
+    "mature_start": 64,
+    "mature_stop": 96,
+    "development_limit": 256,
+    "attainment_patience": 5,
+    "recovery_patience": 20,
+    "calibration_replicates": 32,
+    "acceptance_quantile": 0.95,
+    "seed": 50000
+  },
+  "freeze_steps": 300,
+  "persistent_local_beta": 0.1,
+  "horizon": 6000,
+  "systems": [
+    "persistent",
+    "growing_restore"
+  ],
+  "conditions": {
+    "persistent": [
+      {
+        "name": "control",
+        "label": "Control",
+        "wound": null,
+        "donor": null,
+        "reference": "original"
+      },
+      {
+        "name": "insert_head",
+        "label": "Insert second head | free after freeze",
+        "wound": "insertion_head",
+        "donor": "head",
+        "reference": "original"
+      },
+      {
+        "name": "insert_head_local_restore",
+        "label": "Insert second head | local restore beta=0.1",
+        "wound": "insertion_head",
+        "donor": "head",
+        "reference": "donor_local"
+      }
+    ],
+    "growing_restore": [
+      {
+        "name": "control",
+        "label": "Control",
+        "wound": null,
+        "donor": null,
+        "reference": "original"
+      },
+      {
+        "name": "insert_head",
+        "label": "Insert second head | donor reference",
+        "wound": "insertion_head",
+        "donor": "head",
+        "reference": "donor"
+      }
+    ]
+  },
+  "geometry_sha256": "133162b0f4fc0884f27c926f8c6f21fd282b3debc96cc34f0e004506f6b09789",
+  "target_sha256": "31c86c4bf1ba8b88c1921d9a64082512078ab7f948d51b6438ec396540bf1638",
+  "checkpoints": {
+    "persistent": "d9cd4d1d4276f1dfe0da681bc6dd8b5d1880b97a41a16fa22f6d7b86a65d68ea",
+    "growing_restore": "95f16e6a89149b6ad5a72ca2cf9208dd5608f648292cc3ec08d78534e997a4cd"
+  },
+  "device": "mps",
+  "torch": "2.14.0",
+  "numpy": "2.5.3",
+  "python": "3.13.7",
+  "signature": "8025f0b38ef7d1642d87d7483310fdebe4fb3bc0cd91dfa9cb135eb23e282fa5",
+  "implementation_sha256": "817b09da40f176cdbf7b2d41e372065731b841d87b5c7fec32b81dcc0c15bd43",
+  "geometry": {
+    "insertion_head": {
+      "donor": "head",
+      "translation_yx": [
+        31,
+        9
+      ],
+      "rotation_degrees": 0.0,
+      "rotation_yx": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "donor_attachment_yx": [
+        20,
+        33
+      ],
+      "wound_attachment_yx": [
+        51,
+        42
+      ],
+      "wound_pixels": 0,
+      "donor_pixels": 114,
+      "graft_pixels": 114,
+      "contact_pixels": 2,
+      "contact_yx": [
+        [
+          51,
+          40
+        ],
+        [
+          52,
+          42
+        ]
+      ],
+      "graft_background_pixels": 114
+    }
+  },
+  "definition": "t=0 follows target attainment. Donor hidden vectors come from the same replica's fixed mature state and are copied with integer translation only: no rotation, resizing, cropping or retained-foreground overlap. Transplant erases the wound in all channels; insertion erases nothing and adds a gecko tail below the terminal tail contour or a planaria head after the tail tip. No donor RGBA is copied. Only the complete donor silhouette is frozen for updates 1..freeze_steps. Growing restores all hidden cells with beta=0.1 after each update. During freeze the original mature reference is used and the graft freeze overrides restoration. After release, donor values replace the reference only inside the graft footprint; the original mature reference is retained everywhere else, including background. Persistent compares free evolution with local donor restoration after freeze when persistent_local_beta is positive; all other Persistent cells evolve freely. RGBA composites are evaluation references only, never interventions; regime flags refer to the original target. Planaria regions are longitudinal thirds."
+}

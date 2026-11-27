@@ -1,0 +1,165 @@
+{
+  "protocol": "experiment_3_translation_only_v1",
+  "manipulation": "transplant",
+  "model": {
+    "channels": 16,
+    "hidden_size": 128,
+    "target_size": 40,
+    "padding": 16,
+    "fire_rate": 0.5,
+    "beta": 0.1,
+    "alpha_threshold": 0.1,
+    "mature_start": 64,
+    "mature_stop": 96,
+    "development_limit": 256,
+    "attainment_patience": 5,
+    "recovery_patience": 20,
+    "calibration_replicates": 32,
+    "acceptance_quantile": 0.95,
+    "seed": 50000
+  },
+  "freeze_steps": 300,
+  "persistent_local_beta": 0.1,
+  "horizon": 6000,
+  "systems": [
+    "persistent",
+    "growing_restore"
+  ],
+  "conditions": {
+    "persistent": [
+      {
+        "name": "control",
+        "label": "Control",
+        "wound": null,
+        "donor": null,
+        "reference": "original"
+      },
+      {
+        "name": "transplant_head_from_tail",
+        "label": "Head <- tail | free after freeze",
+        "wound": "head",
+        "donor": "tail",
+        "reference": "original"
+      },
+      {
+        "name": "transplant_head_from_tail_local_restore",
+        "label": "Head <- tail | local restore beta=0.1",
+        "wound": "head",
+        "donor": "tail",
+        "reference": "donor_local"
+      },
+      {
+        "name": "transplant_tail_from_head",
+        "label": "Tail <- head | free after freeze",
+        "wound": "tail",
+        "donor": "head",
+        "reference": "original"
+      },
+      {
+        "name": "transplant_tail_from_head_local_restore",
+        "label": "Tail <- head | local restore beta=0.1",
+        "wound": "tail",
+        "donor": "head",
+        "reference": "donor_local"
+      }
+    ],
+    "growing_restore": [
+      {
+        "name": "control",
+        "label": "Control",
+        "wound": null,
+        "donor": null,
+        "reference": "original"
+      },
+      {
+        "name": "transplant_head_from_tail",
+        "label": "Head <- tail | donor reference",
+        "wound": "head",
+        "donor": "tail",
+        "reference": "donor"
+      },
+      {
+        "name": "transplant_tail_from_head",
+        "label": "Tail <- head | donor reference",
+        "wound": "tail",
+        "donor": "head",
+        "reference": "donor"
+      }
+    ]
+  },
+  "geometry_sha256": "db0a72bf9a57797f09a50b43fe1deed69b268bea00d714b497c7aeaf0b72f8d4",
+  "target_sha256": "31c86c4bf1ba8b88c1921d9a64082512078ab7f948d51b6438ec396540bf1638",
+  "checkpoints": {
+    "persistent": "d9cd4d1d4276f1dfe0da681bc6dd8b5d1880b97a41a16fa22f6d7b86a65d68ea",
+    "growing_restore": "95f16e6a89149b6ad5a72ca2cf9208dd5608f648292cc3ec08d78534e997a4cd"
+  },
+  "device": "mps",
+  "torch": "2.14.0",
+  "numpy": "2.5.3",
+  "python": "3.13.7",
+  "signature": "1e6afedb6ceeecb298f29157872379a9f9efa2d75299d40751913c48100dfd83",
+  "implementation_sha256": "8d14f2454f82aea23ca7b72077fcf4a72820efc0d7b3e937cd8b9efbc42283c5",
+  "geometry": {
+    "head": {
+      "donor": "tail",
+      "translation_yx": [
+        -21,
+        -9
+      ],
+      "rotation_degrees": 0.0,
+      "rotation_yx": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "donor_attachment_yx": [
+        50.5,
+        42.5
+      ],
+      "wound_attachment_yx": [
+        29.5,
+        33.5
+      ],
+      "wound_pixels": 114,
+      "donor_pixels": 99,
+      "graft_pixels": 99,
+      "graft_background_pixels": 25
+    },
+    "tail": {
+      "donor": "head",
+      "translation_yx": [
+        21,
+        9
+      ],
+      "rotation_degrees": 0.0,
+      "rotation_yx": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "donor_attachment_yx": [
+        20.0,
+        28.5
+      ],
+      "wound_attachment_yx": [
+        41.0,
+        37.5
+      ],
+      "wound_pixels": 99,
+      "donor_pixels": 114,
+      "graft_pixels": 114,
+      "graft_background_pixels": 40
+    }
+  },
+  "definition": "t=0 follows target attainment. Donor hidden vectors come from the same replica's fixed mature state and are copied with integer translation only: no rotation, resizing, cropping or retained-foreground overlap. Transplant erases the wound in all channels; insertion erases nothing and adds a gecko tail below the terminal tail contour or a planaria head after the tail tip. No donor RGBA is copied. Only the complete donor silhouette is frozen for updates 1..freeze_steps. Growing restores all hidden cells with beta=0.1 after each update. During freeze the original mature reference is used and the graft freeze overrides restoration. After release, donor values replace the reference only inside the graft footprint; the original mature reference is retained everywhere else, including background. Persistent compares free evolution with local donor restoration after freeze when persistent_local_beta is positive; all other Persistent cells evolve freely. RGBA composites are evaluation references only, never interventions; regime flags refer to the original target. Planaria regions are longitudinal thirds."
+}

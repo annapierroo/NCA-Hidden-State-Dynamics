@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Role of Hidden States in Morphological Stability, Recovery, and Reorganization in a Neural Cellular Automaton</title>
+<meta name="description" content="Interactive results of three experiments on freezing, restoring and transplanting the hidden channels of Neural Cellular Automata.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <nav aria-label="Sections">
+    <a class="brand" href="#top">NCA hidden states</a>
+    <a href="#method">Method</a>
+    <a href="#exp1">Experiment 1</a>
+    <a href="#exp2">Experiment 2</a>
+    <a href="#exp3">Experiment 3</a>
+    <a href="#limits">Limitations</a>
+  </nav>
+</header>
+
+<main id="main">
+<section class="hero" id="top">
+  <h1>The Role of Hidden States in Morphological Stability, Recovery, and Reorganization in a Neural Cellular Automaton</h1>
+  <p class="lead">Neural Cellular Automata (NCAs) grow and maintain a target morphology through a local, learned update rule. Each cell carries sixteen channels: four visible (RGBA) and twelve hidden. This page reports three experiments in which the twelve hidden channels of pretrained NCAs are manipulated at inference time, with the learned rule left unchanged, to characterize their role in morphological stability (Experiment 1), recovery from perturbation (Experiment 2) and reorganization after transplantation (Experiment 3).</p>
+  <div class="cards three">
+    <a class="card" href="#exp1"><span class="tag">Experiment 1 &middot; Stability</span><h3>Can interventions on the hidden channels maintain a mature morphology?</h3><p>Four morphologies, eight interventions, horizon of 10,000 steps.</p></a>
+    <a class="card" href="#exp2"><span class="tag">Experiment 2 &middot; Recovery</span><h3>How do the hidden state and the morphology recover after noise and tissue loss?</h3><p>Persistent NCA compared with a Growing NCA under continuous restoration.</p></a>
+    <a class="card" href="#exp3"><span class="tag">Experiment 3 &middot; Reorganization</span><h3>Can transplanted hidden states direct growth at a new location?</h3><p>Transplantation and insertion of hidden-state segments in gecko and planaria.</p></a>
+  </div>
+</section>
+
+<section id="method">
+  <h2>Method</h2>
+  <div class="two">
+    <div>
+      <p>At each step the update network reads a cell and its neighbours and proposes a residual change; cells are updated stochastically (update probability 0.5), and a cell remains alive only if it or a neighbour has alpha above 0.1. After every update, the hidden channels are manipulated as follows.</p>
+      <ul class="tight">
+        <li><b>Freezing:</b> the hidden channels are reset to the reference after every update, over the whole grid, only inside the target mask, or only for the first 6 of the 12 channels.</li>
+        <li><b>Continuous restoration:</b> a soft pull toward the reference, <code>H<sub>t+1</sub> = (1&minus;&beta;)&middot;H&#771; + &beta;&middot;H<sub>ref</sub></code>, with &beta; = 0.1.</li>
+        <li><b>Periodic reset:</b> the hidden state is set to the reference every 150 steps.</li>
+        <li><b>Reference:</b> the mature state H* of the same rollout, or its state at development step 16.</li>
+      </ul>
+    </div>
+    <div>
+      <p>A rollout is considered to have <em>left the target regime</em> after ten consecutive states outside a morphology-specific regime defined by bounds on MSE, IoU and area ratio, calibrated as the 95th percentile of 32 development rollouts. Survival times are right-censored at 10,000 steps. A run whose state becomes non-finite is terminated and counted as a numerical divergence; it is never imputed.</p>
+      <p>Experiment 1 uses the Growing NCA of four morphologies (gecko, butterfly, planaria, spider). Experiments 2 and 3 compare a Persistent NCA, trained with a sample pool to maintain the pattern, against a Growing NCA with continuous restoration.</p>
+    </div>
+  </div>
+  <h3>Live simulations</h3>
+  <p>The rollouts in the viewers below are computed in the browser from the trained checkpoints: the NCA update rule is re-implemented in JavaScript and run with the weights exported from the repository. Each run starts from a single seed cell, develops for 80 steps to a mature state, and is then subjected to the selected intervention. Panels that use the same model share the same random stream, so they differ only by the intervention (paired design). The random seed selects one stochastic realization; it plays the role of a single replicate. The tables and static figures report the 30 evaluation replicates of the study and are not recomputed from the live runs. Two differences from the evaluation pipeline should be noted: the mature state is taken after a fixed number of development steps rather than selected by the calibrated regime criterion, and the random numbers are not those of the original PyTorch runs.</p>
+</section>
+
+<section id="glance">
+  <h2>Summary of findings</h2>
+  <div class="cards three">
+    <div class="card static"><span class="tag">Experiment 1</span><p><b>Continuous restoration is the only intervention that sustains the mature pattern.</b> Unperturbed Growing NCAs leave the target regime after a median of 60&ndash;72 steps and subsequently over-grow. With restoration toward the mature state, 27 of 30 gecko replicates remain in the regime for the full 10,000 steps. Freezing does not ensure stability, and freezing half of the hidden channels led to numerical divergence in the gecko.</p></div>
+    <div class="card static"><span class="tag">Experiment 2</span><p><b>Recovery depends on both morphology and model.</b> In the gecko, restoration repairs damage that the Persistent NCA does not (torso erasure: 30/30 versus 0/30 recovered). In the butterfly, the restored Growing NCA has already lost its shape without any perturbation, whereas the Persistent NCA recovers in every condition except erasure of the central body.</p></div>
+    <div class="card static"><span class="tag">Experiment 3</span><p><b>Donor hidden states bias local growth but do not specify anatomy.</b> Copying hidden vectors to a new site elicits growth there, but the outcome stays close to the intended anatomy in only one case, a second tail inserted in the gecko. In the planaria the growth response does not reproduce the intended structure.</p></div>
+  </div>
+</section>
+
+<section id="exp1">
+  <h2>Experiment 1 &mdash; Stability of a mature morphology under hidden-state interventions</h2>
+  <p>Thirty paired rollouts per condition share the same mature initial state and continuation seed. Select a morphology and up to six interventions. The viewer simulates them live; the table reports the 30 evaluation replicates. Morphologies are never pooled.</p>
+  <div class="controls" id="e1-morph" role="group" aria-label="Morphology"></div>
+  <div class="chips" id="e1-conds" role="group" aria-label="Interventions"></div>
+  <p class="hint" id="e1-hint" hidden>At most six interventions can be shown at once.</p>
+
+  <h3>Rollout viewer</h3>
+  <div class="player" id="e1-player"></div>
+
+  <h3>Summary of the 30 evaluation replicates</h3>
+  <div class="tablewrap"><table id="e1-table"></table></div>
+  <p class="muted small">&ldquo;Left regime&rdquo; counts the replicates that left it in a sustained way within 10,000 steps. Medians of IoU, area ratio and MSE use only the replicates that remained numerically valid, so conditions with many divergences are summarized by the surviving runs only.</p>
+
+  <h3>Supplementary figures</h3>
+  <div class="controls" id="e1-fig-kind" role="group" aria-label="Figure"></div>
+  <div class="controls" id="e1-fig-cond" role="group" aria-label="Condition" hidden></div>
+  <figure class="fig"><a id="e1-fig-link" target="_blank" rel="noopener"><img id="e1-fig" alt="" loading="lazy"></a><figcaption id="e1-fig-cap"></figcaption></figure>
+</section>
+
+<section id="exp2">
+  <h2>Experiment 2 &mdash; Recovery after hidden-state noise and region erasure</h2>
+  <p>At step 500 the hidden state receives Gaussian noise (10% or 25% of its RMS) or a localized region is erased (gecko: head, leg, tail, torso; butterfly: three wing regions or the central body). A <em>Persistent NCA</em> is compared with a <em>Growing NCA with continuous restoration</em>. A rollout is classified as recovered when MSE &le; 10<sup>&minus;3</sup>, IoU &ge; 0.95 and the area ratio lies in [0.9, 1.1] for 20 consecutive steps, and these criteria hold for at least 95% of the last 200 steps.</p>
+  <div class="controls" id="e2-morph" role="group" aria-label="Morphology"></div>
+  <div class="chips" id="e2-sys" role="group" aria-label="Models"></div>
+  <div class="chips" id="e2-pert" role="group" aria-label="Perturbations"></div>
+  <p class="hint" id="e2-hint" hidden>At most six panels can be shown at once.</p>
+
+  <h3>Rollout viewer</h3>
+  <div class="player" id="e2-player"></div>
+
+  <h3>Recovery statistics</h3>
+  <div class="controls" id="e2-endpoint" role="group" aria-label="Endpoint"></div>
+  <p class="muted" id="e2-endpoint-desc"></p>
+  <div class="chartwrap"><div id="e2-chart" class="chart"></div></div>
+  <div class="tablewrap"><table id="e2-table"></table></div>
+  <p class="muted small">Horizontal lines are 95% Wilson intervals for each model. &Delta; is the difference in success fraction (Growing + restoration minus Persistent) on matched evaluation seeds, with a paired bootstrap 95% interval (percentile method, 5,000 resamples). When all matched pairs differ in the same direction, or none differs, the interval is degenerate and only the difference is shown.</p>
+
+  <h3>Supplementary figures</h3>
+  <div class="controls" id="e2-fig-kind" role="group" aria-label="Figure"></div>
+  <figure class="fig"><a id="e2-fig-link" target="_blank" rel="noopener"><img id="e2-fig" alt="" loading="lazy"></a><figcaption id="e2-fig-cap"></figcaption></figure>
+  <p class="muted small">Hidden-state PCA: the basis is fitted on the pre-perturbation hidden states of each replicate, so the axes are not comparable between models. Three components explain 91% of the variance of the Persistent gecko replicate shown and 28% of the restored one. Proximity to the reference states is descriptive and is not evidence of an attractor.</p>
+</section>
+
+<section id="exp3">
+  <h2>Experiment 3 &mdash; Transplantation and insertion of hidden-state segments</h2>
+  <p>The hidden vectors of a donor region are copied to another location (transplantation) or added as a new structure (insertion, by translation only) and clamped for 300 steps. The system then runs for 6,000 steps. The Persistent NCA runs freely or with a local restoration of the graft; the Growing NCA is restored toward a reference that contains the donor state in the graft. Scores are computed against a composite target constructed from the original one: <em>retention</em> is the fraction of the composite covered by the alive region and <em>ectopic growth</em> is the alive area outside it, so that retention + ectopic growth = area ratio.</p>
+  <div class="controls" id="e3-man" role="group" aria-label="Manipulation"></div>
+  <div class="controls" id="e3-morph" role="group" aria-label="Morphology"></div>
+  <div class="chips" id="e3-seg" role="group" aria-label="Manipulated segment"></div>
+  <div class="chips" id="e3-var" role="group" aria-label="Models"></div>
+  <p class="hint" id="e3-hint" hidden>At most six panels can be shown at once.</p>
+
+  <h3>Rollout viewer</h3>
+  <div class="player" id="e3-player"></div>
+
+  <h3>Summary of the 30 evaluation replicates</h3>
+  <div class="tablewrap"><table id="e3-table"></table></div>
+  <p class="muted small">Medians over 30 replicates per condition at the end of the 6,000-step horizon. The composite IoU of a manipulation can be high simply because the composite target is close to the original one, and the planaria masks are coarse thirds of the body axis.</p>
+  <h3>Supplementary figures</h3>
+  <div class="controls" id="e3-fig-kind" role="group" aria-label="Figure"></div>
+  <figure class="fig"><a id="e3-fig-link" target="_blank" rel="noopener"><img id="e3-fig" alt="" loading="lazy"></a><figcaption id="e3-fig-cap"></figcaption></figure>
+</section>
+
+<section id="limits">
+  <h2>Limitations</h2>
+  <ul class="tight">
+    <li><b>One checkpoint per model and morphology.</b> Differences between morphologies, and the reversal observed in Experiment 2, may be properties of specific checkpoints.</li>
+    <li><b>Parameters were not swept.</b> A single restoration strength (&beta; = 0.1), reset period (150 steps), early reference (step 16) and clamping duration (300 steps) were used.</li>
+    <li><b>Strict, morphology-specific regimes.</b> For the planaria the MSE bound is very tight, so leaving the regime can reflect a small loss of colour accuracy rather than of shape.</li>
+    <li><b>Survivor effects.</b> Diverged runs are excluded from later medians and counted separately.</li>
+    <li><b>PCA is descriptive.</b> Projections are fitted per model and replicate, on representative replicates.</li>
+  </ul>
+  <h2 id="repro">Code and data</h2>
+  <p>Code, configurations and result archives are available in the <a href="https://github.com/annapierroo/NCA-Hidden-State-Dynamics">repository</a>. The tables are generated from the published CSV files (<code>per_run_summary.csv</code>, <code>recovery_summary.csv</code>, <code>paired_model_comparison.csv</code>, and the Experiment 3 <code>per_run_summary.csv</code>) by <code>scripts/build_site_data.py</code>. The live simulations use the checkpoints and the geometry of the anatomical regions exported by <code>scripts/build_sim_data.py</code>.</p>
+</section>
+</main>
+<footer><p><a href="https://github.com/annapierroo/NCA-Hidden-State-Dynamics">Source code and data</a></p></footer>
+<script src="nca.js"></script>
+<script src="player.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

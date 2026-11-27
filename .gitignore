@@ -1,0 +1,33 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+.DS_Store
+
+# Raw local outputs; published figures and CSVs live in results/
+reports/
+# Run provenance for Experiments 1 and 2 stays local (see their INDEX.md)
+/results/experiment_1/**/*.json
+/results/experiment_2/**/*.json
+
+# Only the checkpoints used by the three experiments are published
+checkpoints/*
+!checkpoints/.gitkeep
+!checkpoints/growing/
+!checkpoints/growing/**
+!checkpoints/persistent/
+checkpoints/persistent/*
+!checkpoints/persistent/gecko/
+!checkpoints/persistent/butterfly/
+!checkpoints/persistent/planaria/
+
+# Local experiment inputs
+data/*
+!data/.gitkeep
+!data/*.png
+
+# Legacy post-degeneration prototype; not used by scripts/experiment_2.py
+configs/experiment_2_post_degeneration.yaml
+src/latent_nca/experiment_2/
+tests/test_experiment_2_legacy.py
