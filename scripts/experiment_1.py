@@ -1,3 +1,5 @@
+"""Experiment 1: hidden-state interventions on mature Growing NCA morphologies."""
+
 from __future__ import annotations
 
 import argparse
@@ -20,13 +22,13 @@ import torch
 import yaml
 from matplotlib.colors import Normalize
 from matplotlib.lines import Line2D
-from matplotlib.ticker import FixedLocator, FuncFormatter, NullLocator
+from matplotlib.ticker import FuncFormatter
 from threadpoolctl import threadpool_limits
 
-from latent_nca.artifacts import file_sha256, write_csv
+from latent_nca.artifacts import file_sha256, read_json, save_json, save_npz, write_csv
 from latent_nca.data.device import get_device, seed_everything
 from latent_nca.data.images import load_distill_target
-from latent_nca.experiment_1.metrics import (
+from latent_nca.evaluation import (
     HIDDEN_CHANNEL_METRIC_NAMES,
     MEASUREMENT_REVISION,
     METRIC_NAMES,
@@ -39,6 +41,7 @@ from latent_nca.experiment_1.metrics import (
     visible_channel_metrics,
 )
 from latent_nca.models import GrowingNCA, load_growing_checkpoint
+from latent_nca.plotting import rgba_on_white, set_mse_log_scale
 
 plt.switch_backend("Agg")
 MORPHOLOGIES = ("gecko", "butterfly", "planaria", "spider")
@@ -742,40 +745,6 @@ def plot_core_morphology_metrics_robust(
     _plot_core_morphology_metrics(path, metrics, conditions, regime, robust=True)
 
 
-def _set_mse_log_scale(axis) -> None:
-    minimum = float(axis.dataLim.minposy)
-    maximum = float(axis.dataLim.ymax)
-    if not np.isfinite(minimum) or minimum <= 0:
-        minimum = 1e-6
-    if not np.isfinite(maximum) or maximum < minimum:
-        maximum = minimum
-    log_minimum, log_maximum = math.log10(minimum), math.log10(maximum)
-    padding = max(0.2, 0.05 * (log_maximum - log_minimum))
-    smallest = float(np.nextafter(0.0, 1.0))
-    largest = np.finfo(np.float64).max
-    lower = (
-        smallest
-        if log_minimum - padding <= math.log10(smallest)
-        else 10.0 ** (log_minimum - padding)
-    )
-    upper = (
-        largest if log_maximum + padding >= math.log10(largest) else 10.0 ** (log_maximum + padding)
-    )
-    if lower == upper:
-        if upper < largest:
-            upper = float(np.nextafter(upper, np.inf))
-        else:
-            lower = float(np.nextafter(lower, 0.0))
-    axis.set_ylim(lower, upper)
-    axis.set_yscale("log", nonpositive="mask")
-    # LogLocator adds ticks outside the view; on wide ranges those can become inf.
-    first, last = math.ceil(math.log10(lower)), math.floor(math.log10(upper))
-    stride = max(1, math.ceil((last - first) / 7))
-    ticks = np.power(10.0, np.arange(first, last + 1, stride, dtype=np.float64))
-    axis.yaxis.set_major_locator(FixedLocator(ticks if ticks.size else [minimum]))
-    axis.yaxis.set_minor_locator(NullLocator())
-
-
 def _plot_core_morphology_metrics(
     path: Path,
     metrics: dict[str, dict[str, np.ndarray]],
@@ -886,7 +855,7 @@ def _plot_core_morphology_metrics(
         if metric in {"target_mse", "target_region_mse"}:
             if metric == "target_mse":
                 axis.axhline(regime.target_mse_max, color="#666666", linestyle="--")
-            _set_mse_log_scale(axis)
+            set_mse_log_scale(axis)
         elif metric == "alpha_iou":
             axis.axhline(regime.alpha_iou_min, color="#666666", linestyle="--")
             axis.set_ylim(-0.02, 1.02)
@@ -1121,12 +1090,6 @@ def plot_visible_channel_dynamics(
     )
 
 
-def _rgba_on_white(state: torch.Tensor) -> np.ndarray:
-    rgba = state[:4].detach().cpu().permute(1, 2, 0).numpy()
-    alpha = np.clip(rgba[..., 3:4], 0.0, 1.0)
-    return np.clip(rgba[..., :3] + 1.0 - alpha, 0.0, 1.0)
-
-
 def plot_snapshots(
     path: Path,
     snapshots: dict[str, dict[int, torch.Tensor | None]],
@@ -1163,7 +1126,7 @@ def plot_snapshots(
             axis = axes[row, column]
             state = snapshots[name].get(step)
             if state is not None:
-                axis.imshow(_rgba_on_white(state))
+                axis.imshow(rgba_on_white(state))
             elif step in snapshots[name]:
                 axis.text(
                     0.5,
@@ -1197,11 +1160,11 @@ def plot_development(
     steps = sorted(snapshots)
     figure, axes = plt.subplots(1, len(steps) + 1, figsize=(2.2 * (len(steps) + 1), 2.4))
     for axis, step in zip(axes[:-1], steps, strict=True):
-        axis.imshow(_rgba_on_white(snapshots[step]))
+        axis.imshow(rgba_on_white(snapshots[step]))
         axis.set_title(f"t={step}")
         axis.set_xticks([])
         axis.set_yticks([])
-    axes[-1].imshow(_rgba_on_white(target[0]))
+    axes[-1].imshow(rgba_on_white(target[0]))
     axes[-1].set_title("Target")
     axes[-1].set_xticks([])
     axes[-1].set_yticks([])
@@ -2091,7 +2054,7 @@ def _plot_final_gallery(
                 fontsize=8,
             )
         else:
-            axis.imshow(_rgba_on_white(state))
+            axis.imshow(rgba_on_white(state))
         axis.set_title(f"Replica {replicate:03d}", fontsize=9)
     figure.suptitle(f"{title} | t={step} | n={len(frames)}")
     figure.tight_layout(rect=(0, 0, 1, 0.95))
@@ -2110,38 +2073,6 @@ def _save_coordinates(path, trajectories, coordinates, residuals=None, baseline_
         if baseline_coordinates is not None:
             payload[f"{name}__control_coordinates"] = baseline_coordinates[name]
     save_npz(path, **payload)
-
-
-def save_npz(path: Path, **payload) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp.npz")
-    try:
-        np.savez_compressed(temporary, **payload)
-        temporary.replace(path)
-    except OSError as error:
-        if error.errno == errno.ENOSPC:
-            error.add_note("Free disk space and retry: completed replicas are preserved.")
-        raise
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
-def save_json(path: Path, payload: dict) -> None:
-    temporary = path.with_suffix(".tmp.json")
-    try:
-        temporary.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n")
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
-def read_json(path: Path) -> dict:
-    try:
-        return json.loads(path.read_text())
-    except OSError as error:
-        if error.errno in (errno.ECANCELED, errno.ETIMEDOUT):
-            error.add_note(f"Download this file locally before retrying: {path.resolve()}")
-        raise
 
 
 def load_payload(folder: Path) -> dict[str, Any]:

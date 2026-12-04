@@ -3,132 +3,68 @@
 from __future__ import annotations
 
 import argparse
-import errno
-import heapq
 import json
 import platform
-import shutil
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
 import torch
 
-from latent_nca.artifacts import file_sha256, write_csv
-from latent_nca.data.device import get_device, seed_everything
+from latent_nca.anatomy import erasure_plan
+from latent_nca.artifacts import (
+    file_sha256,
+    require_disk_space,
+    save_json,
+    save_npz,
+    write_csv,
+)
+from latent_nca.data.device import (
+    capture_rng_state,
+    get_device,
+    restore_rng_state,
+    seed_everything,
+)
 from latent_nca.data.images import load_distill_target
-from latent_nca.models import GrowingNCA, load_growing_checkpoint
-from latent_nca.training.growing import TrainingConfig, train_growing, train_persistent
+from latent_nca.evaluation import (
+    CONTROL_METRIC_NAMES,
+    REGIME_METRIC_NAMES,
+    control_metrics,
+    first_sustained_step,
+    in_target_regime,
+    regime_metrics,
+    state_to_float64,
+)
+from latent_nca.models import load_growing_checkpoint
+from latent_nca.paired_systems import (
+    SYSTEMS,
+    PairedRunSettings,
+    calibrate_target_regime,
+    checkpoint_path,
+    develop_to_target,
+    restored_update,
+    train_missing_checkpoints,
+)
+from latent_nca.plotting import CONDITION_COLORS, pyplot, rgba_on_white, save_figure
 
 MORPHOLOGIES = ("gecko", "butterfly")
-SYSTEMS = ("persistent", "growing_restore")
 NOISE_BRANCHES = ("noise_0p1", "noise_0p25")
-COLORS = (
-    "#343a40",
-    "#2a6fbb",
-    "#7761b2",
-    "#d48c18",
-    "#c44949",
-    "#12a89d",
-    "#b04c96",
-    "#557b38",
-    "#866448",
-)
-# Anatomical annotations in the original target image's (x, y) coordinates.
-PRIMITIVE_REGIONS = {
-    "gecko": {
-        "leg": (((85, 151), (131, 146), (149, 176), (126, 205), (83, 203)), (107, 177)),
-        "head": (((30, 0), (96, 0), (104, 69), (74, 88), (32, 79)), (65, 14)),
-        "tail": (((151, 165), (189, 159), (239, 184), (239, 239), (142, 239)), (208, 222)),
-        "torso": (((78, 84), (102, 71), (160, 127), (159, 152), (128, 159), (86, 128)), (119, 115)),
-    },
-    "butterfly": {
-        "upper_left_wing": (
-            ((20, 120), (259, 120), (282, 217), (252, 273), (139, 318), (20, 252)),
-            (145, 205),
-        ),
-        "upper_right_wing": (
-            ((359, 120), (598, 120), (598, 252), (479, 318), (366, 273), (336, 217)),
-            (473, 205),
-        ),
-        "lower_left_wing": (
-            ((151, 320), (262, 283), (284, 316), (263, 462), (214, 489), (135, 428)),
-            (205, 390),
-        ),
-        "central_body": (
-            (
-                (284, 179),
-                (334, 179),
-                (347, 244),
-                (335, 337),
-                (319, 412),
-                (299, 412),
-                (281, 337),
-                (270, 244),
-            ),
-            (309, 265),
-        ),
-    },
-}
-PRIMITIVE_SOURCE_SIZE = {"gecko": 240, "butterfly": 618}
-METRICS = (
-    "target_mse",
-    "alpha_iou",
-    "area_ratio",
+# Per-step metrics stored in each trajectory archive.
+TRAJECTORY_METRICS = (
+    *REGIME_METRIC_NAMES,
     "hidden_pair_rms",
     "hidden_pca_residual",
 )
-METRIC_INDEX = {name: index for index, name in enumerate(METRICS)}
-MORPHOLOGY_METRICS = ("target_mse", "alpha_iou", "area_ratio")
-CONTROL_MORPHOLOGY_METRICS = ("rgba_control_mse", "alpha_control_iou")
+METRIC_INDEX = {name: index for index, name in enumerate(TRAJECTORY_METRICS)}
 EPS = 1e-12
+# Seed offsets from the evaluation seed; each random stream of a replicate has its own range.
+CONTINUATION_SEED_OFFSET = 1_000_000
+PERTURBATION_SEED_OFFSET = 3_000_000
+BOOTSTRAP_SEED_OFFSET = 4_000_000
 
 
-@dataclass(frozen=True)
-class Settings:
-    perturb_step: int = 500
-    horizon: int = 10_000
-    reference_start: int = 250
-    mature_start: int = 64
-    mature_stop: int = 96
-    development_limit: int = 256
-    attainment_patience: int = 5
-    recovery_patience: int = 20
-    calibration_replicates: int = 32
-    acceptance_quantile: float = 0.95
-    channels: int = 16
-    hidden_size: int = 128
-    target_size: int = 40
-    padding: int = 16
-    fire_rate: float = 0.5
-    beta: float = 0.1
-    alpha_threshold: float = 0.1
-    pca_components: int = 12
-    seed: int = 50_000
-    snapshot_replicates: int = 3
-    erase_fraction: float | None = None
-
-    def validate(self) -> None:
-        if not 0 <= self.reference_start < self.perturb_step < self.horizon:
-            raise ValueError("Require 0 <= reference_start < perturb_step < horizon")
-        if self.perturb_step - self.reference_start < 20:
-            raise ValueError("The pre-pulse reference must contain at least 20 states")
-        if not 0 <= self.mature_start <= self.mature_stop <= self.development_limit:
-            raise ValueError("Invalid calibration/development interval")
-        if min(self.calibration_replicates, self.attainment_patience, self.recovery_patience) < 1:
-            raise ValueError("Replicate counts and patience must be positive")
-        if not 0.5 < self.acceptance_quantile < 1 or not 0 < self.fire_rate <= 1:
-            raise ValueError("Invalid acceptance quantile or update probability")
-        if not 0 < self.beta < 1 or self.pca_components < 3:
-            raise ValueError("Require 0 < beta < 1 and at least three PCA components")
-        if self.channels != 16 or self.snapshot_replicates < 0:
-            raise ValueError("This protocol uses 16 channels and nonnegative snapshot counts")
-        if self.erase_fraction is not None and not 0 < self.erase_fraction < 1:
-            raise ValueError("erase-fraction must lie between 0 and 1")
-
-
-def condition_names(erasure_plan: dict) -> tuple[str, ...]:
-    return ("control", *NOISE_BRANCHES, *erasure_plan)
+def condition_names(erasures: dict) -> tuple[str, ...]:
+    return ("control", *NOISE_BRANCHES, *erasures)
 
 
 def retained_branch_indices(branches) -> list[int]:
@@ -153,210 +89,25 @@ def condition_labels(branches) -> list[str]:
     return labels
 
 
-def save_json(path: Path, payload: object) -> None:
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n")
-    temporary.replace(path)
-
-
-def require_disk_space(path: Path, required_bytes: int = 256 * 1024**2) -> None:
-    free = shutil.disk_usage(path.parent).free
-    if free < required_bytes:
-        raise OSError(
-            errno.ENOSPC,
-            f"Insufficient disk space: {free / 1024**2:.0f} MiB free, "
-            f"at least {required_bytes / 1024**2:.0f} MiB required. "
-            "Free space and rerun the same command; completed replicas will be skipped.",
-            str(path),
-        )
-
-
-def save_npz(path: Path, **payload) -> None:
-    # Allow for incompressible data and ZIP overhead without touching an existing archive.
-    required_bytes = sum(np.asarray(value).nbytes for value in payload.values()) + 64 * 1024**2
-    require_disk_space(path, required_bytes)
-    temporary = path.with_suffix(".tmp.npz")
-    try:
-        np.savez_compressed(temporary, **payload)
-        temporary.replace(path)
-    except OSError as error:
-        if error.errno == errno.ENOSPC:
-            raise OSError(
-                errno.ENOSPC,
-                "Disk filled while saving. Free space and rerun the same command; "
-                "completed replicas are unchanged, but the unsaved replica must be repeated.",
-                str(path),
-            ) from error
-        raise
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
-def checkpoint_path(root: Path, morphology: str, system: str, tag: str) -> Path:
-    variant = "growing" if system == "growing_restore" else "persistent"
-    folder = root / variant / morphology
-    return (folder / tag if tag != "default" else folder) / "model.pt"
-
-
-def seed_nca(seed: int, device: torch.device) -> None:
-    seed_everything(seed)
-    if device.type == "mps":
-        torch.mps.manual_seed(seed)
-
-
-def capture_rng(device: torch.device) -> tuple[torch.Tensor, torch.Tensor | None]:
-    """Save the random streams so every condition can replay the same update masks."""
-    accelerator = None
-    if device.type == "mps":
-        accelerator = torch.mps.get_rng_state()
-    elif device.type == "cuda":
-        accelerator = torch.cuda.get_rng_state(device)
-    return torch.random.get_rng_state(), accelerator
-
-
-def restore_rng(saved, device: torch.device) -> None:
-    cpu, accelerator = saved
-    torch.random.set_rng_state(cpu)
-    if device.type == "mps":
-        torch.mps.set_rng_state(accelerator)
-    elif device.type == "cuda":
-        torch.cuda.set_rng_state(accelerator, device)
-
-
-def update(model, state: torch.Tensor, reference: torch.Tensor, system: str, cfg: Settings):
-    """Advance one step; Growing then pulls hidden channels towards the mature reference."""
-    result = model(state, update_probability=cfg.fire_rate)
-    if system == "growing_restore":
-        result[:, 4:] = torch.lerp(result[:, 4:], reference[:, 4:], cfg.beta)
-    return result
-
-
-def as_array(state: torch.Tensor) -> np.ndarray:
-    return state[0].detach().cpu().numpy().astype(np.float64)
+def anatomical_erasures(target: np.ndarray, morphology: str, cfg: PairedRunSettings) -> dict:
+    return erasure_plan(
+        target,
+        morphology,
+        alpha_threshold=cfg.alpha_threshold,
+        target_size=cfg.target_size,
+        padding=cfg.padding,
+        erase_fraction=cfg.erase_fraction,
+    )
 
 
 def rms(values: np.ndarray) -> float:
     return float(np.sqrt(np.mean(np.square(values))))
 
 
-def morphology_metrics(state: np.ndarray, target: np.ndarray, threshold: float) -> np.ndarray:
-    """Return RGBA MSE, alpha IoU and area ratio against the target, in float64.
-
-    Same definitions as MorphologyEvaluator in Experiment 1, which works on torch tensors.
-    """
-    mask = target[3] > threshold
-    alive = state[3] > threshold
-    error = np.square(state[:4] - target[:4])
-    return np.asarray(
-        [
-            error.mean(),
-            (alive & mask).sum() / max(int((alive | mask).sum()), 1),
-            alive.sum() / max(int(mask.sum()), 1),
-        ],
-        dtype=np.float64,
-    )
-
-
-def control_morphology_metrics(state, control, threshold):
-    if control is None:
-        return np.full(2, np.nan)
-    current_mask, control_mask = state[3] > threshold, control[3] > threshold
-    union = int((current_mask | control_mask).sum())
-    return np.asarray(
-        [
-            np.mean((state[:4].astype(np.float64) - control[:4]) ** 2),
-            (current_mask & control_mask).sum() / union if union else 1.0,
-        ]
-    )
-
-
-def inside_regime(values: np.ndarray, regime: dict) -> np.ndarray:
-    mse, iou, area = (values[..., METRIC_INDEX[name]] for name in MORPHOLOGY_METRICS)
-    return (
-        np.isfinite(mse)
-        & np.isfinite(iou)
-        & np.isfinite(area)
-        & (mse <= regime["target_mse_max"])
-        & (iou >= regime["alpha_iou_min"])
-        & (area >= regime["area_ratio_min"])
-        & (area <= regime["area_ratio_max"])
-    )
-
-
-def first_sustained(flags: np.ndarray, patience: int) -> int | None:
-    run = 0
-    for index, value in enumerate(flags):
-        run = run + 1 if value else 0
-        if run >= patience:
-            return index - patience + 1
-    return None
-
-
-def shared_regime(records: np.ndarray, quantile: float) -> dict:
-    if not np.isfinite(records).all():
-        raise ValueError("Non-finite calibration states; inspect the checkpoint before evaluation")
-    return {
-        "target_mse_max": float(np.quantile(records[..., METRIC_INDEX["target_mse"]], quantile)),
-        "alpha_iou_min": float(np.quantile(records[..., METRIC_INDEX["alpha_iou"]], 1 - quantile)),
-        "area_ratio_min": float(
-            np.quantile(records[..., METRIC_INDEX["area_ratio"]], 1 - quantile)
-        ),
-        "area_ratio_max": float(np.quantile(records[..., METRIC_INDEX["area_ratio"]], quantile)),
-        "acceptance_quantile": quantile,
-        "definition": "Equal numbers of independent development rollouts per system; "
-        "within-rollout snapshots are temporally correlated. Shared per morphology/checkpoint tag. "
-        "Quantiles are empirical, not accuracy guarantees.",
-    }
-
-
-@torch.no_grad()
-def calibrate(models: dict, target: torch.Tensor, cfg: Settings) -> tuple[dict, np.ndarray]:
-    records = []
-    target_array = as_array(target)
-    for system_index, system in enumerate(SYSTEMS):
-        model_records = []
-        model = models[system]
-        for replicate in range(cfg.calibration_replicates):
-            seed_nca(cfg.seed + 100_000 + replicate, target.device)
-            state = model.seed(1, *target.shape[-2:], target.device)
-            rows = []
-            for step in range(cfg.mature_stop + 1):
-                if step >= cfg.mature_start:
-                    rows.append(
-                        morphology_metrics(as_array(state), target_array, cfg.alpha_threshold)
-                    )
-                if step < cfg.mature_stop:
-                    state = model(state, update_probability=cfg.fire_rate)
-            model_records.append(rows)
-        records.append(model_records)
-        print(f"Calibration complete: {system_index + 1}/{len(SYSTEMS)} {system}", flush=True)
-    observations = np.asarray(records)
-    regime = shared_regime(observations, cfg.acceptance_quantile)
-    regime["calibration_steps"] = [cfg.mature_start, cfg.mature_stop]
-    return regime, observations
-
-
-@torch.no_grad()
-def develop(model, target: torch.Tensor, regime: dict, cfg: Settings, seed: int):
-    seed_nca(seed, target.device)
-    state = model.seed(1, *target.shape[-2:], target.device)
-    target_array = as_array(target)
-    consecutive = 0
-    for step in range(cfg.development_limit + 1):
-        if not torch.isfinite(state).all():
-            return None, None, "nonfinite_during_development"
-        if step >= cfg.mature_start:
-            values = morphology_metrics(as_array(state), target_array, cfg.alpha_threshold)
-            consecutive = consecutive + 1 if inside_regime(values, regime) else 0
-            if consecutive >= cfg.attainment_patience:
-                return state.clone(), step, None
-        if step < cfg.development_limit:
-            state = model(state, update_probability=cfg.fire_rate)
-    return None, None, "target_not_attained"
-
-
 @dataclass
 class LocalPCA:
+    """Hidden-state PCA around the pre-pulse reference of one replicate and system."""
+
     mean: np.ndarray
     components: np.ndarray
     variance_ratio: np.ndarray
@@ -376,6 +127,11 @@ class LocalPCA:
 
 
 def fit_local_pca(reference: np.ndarray, n_components: int, seed: int) -> LocalPCA:
+    """Fit on the first half of ``reference`` and diagnose on the second half.
+
+    Channels are scaled by their RMS over the fit half. The validation half sets the 99th
+    percentile residual limit and the stationarity heuristics (mean shift and speed ratio).
+    """
     from sklearn.decomposition import PCA
 
     split = len(reference) // 2
@@ -410,94 +166,21 @@ def fit_local_pca(reference: np.ndarray, n_components: int, seed: int) -> LocalP
     return local
 
 
-def localized_patch(region: np.ndarray, center: tuple[float, float], count: int) -> np.ndarray:
-    """Grow a connected patch inside one primitive, stopping at an exact pixel count."""
-    points = np.argwhere(region)
-    if len(points) < count:
-        raise ValueError(f"Primitive contains {len(points)} pixels, but erasure needs {count}")
-    center_y, center_x = center
-    start = points[np.argmin(np.sum((points - center) ** 2, axis=1))]
-    queue = [(0.0, int(start[0]), int(start[1]))]
-    queued = {tuple(start)}
-    patch = np.zeros_like(region)
-    removed = 0
-    while queue and removed < count:
-        _, y, x = heapq.heappop(queue)
-        patch[y, x] = True
-        removed += 1
-        for dy, dx in ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)):
-            yy, xx = y + dy, x + dx
-            if (
-                0 <= yy < region.shape[0]
-                and 0 <= xx < region.shape[1]
-                and region[yy, xx]
-                and (yy, xx) not in queued
-            ):
-                queued.add((yy, xx))
-                heapq.heappush(queue, ((yy - center_y) ** 2 + (xx - center_x) ** 2, yy, xx))
-    if removed != count:
-        raise ValueError("Primitive is too small or disconnected for this erasure fraction")
-    return patch
-
-
-def primitive_erasure_plan(target: np.ndarray, morphology: str, cfg: Settings) -> dict:
-    from PIL import Image, ImageDraw
-    from scipy.ndimage import label
-
-    mask = target[3] > cfg.alpha_threshold
-    target_count = int(mask.sum())
-    if target_count == 0:
-        raise ValueError("Target alpha mask is empty")
-    scale = cfg.target_size / PRIMITIVE_SOURCE_SIZE[morphology]
-    regions = {}
-    for part, (polygon, center) in PRIMITIVE_REGIONS[morphology].items():
-        image = Image.new("1", (mask.shape[1], mask.shape[0]))
-        ImageDraw.Draw(image).polygon(
-            [(x * scale + cfg.padding, y * scale + cfg.padding) for x, y in polygon], fill=1
-        )
-        region = np.asarray(image, dtype=bool) & mask
-        center_yx = (center[1] * scale + cfg.padding, center[0] * scale + cfg.padding)
-        points = np.argwhere(region)
-        if not len(points):
-            raise ValueError(f"{morphology}/{part}: anatomical annotation misses the target")
-        closest = points[np.argmin(np.sum((points - center_yx) ** 2, axis=1))]
-        components, _ = label(region, structure=np.ones((3, 3)))
-        # Polygon boundaries can catch isolated pixels belonging to an adjacent body part.
-        region = components == components[tuple(closest)]
-        regions[part] = (region, center_yx)
-    fraction = cfg.erase_fraction
-    if fraction is None:
-        fraction = int(regions["leg"][0].sum()) / target_count if morphology == "gecko" else 0.10
-    count = max(1, round(fraction * target_count))
-    plan = {}
-    for part, (region, center_yx) in regions.items():
-        try:
-            patch = localized_patch(region, center_yx, count)
-        except ValueError as error:
-            raise ValueError(f"{morphology}/{part}: {error}; decrease --erase-fraction") from error
-        plan[f"erase_{part}"] = {
-            "mask": patch,
-            "primitive": part,
-            "requested_target_fraction": fraction,
-            "actual_target_fraction": count / target_count,
-            "removed_target_pixels": count,
-            "primitive_target_pixels": int(region.sum()),
-            "removed_primitive_fraction": count / int(region.sum()),
-            "center_yx": list(center_yx),
-        }
-    return plan
-
-
-def perturbations(
+def perturbed_states(
     anchor: torch.Tensor,
     target: np.ndarray,
     reference: np.ndarray,
     seed: int,
     threshold: float,
-    erasure_plan: dict,
+    erasures: dict,
     branches=None,
 ):
-    branches = condition_names(erasure_plan) if branches is None else tuple(branches)
+    """The unperturbed control followed by one perturbed copy of ``anchor`` per condition.
+
+    Hidden noise shares one Gaussian direction, scaled per channel by the pre-pulse RMS inside
+    the target; erasures zero every channel inside their mask.
+    """
+    branches = condition_names(erasures) if branches is None else tuple(branches)
     mask = target[3] > threshold
     direction = np.random.default_rng(seed).normal(size=(12, *mask.shape)) * mask
     hidden_scale = np.sqrt(
@@ -505,7 +188,7 @@ def perturbations(
     )
     states = [anchor.clone()]
     metadata: dict[str, object] = {}
-    alive = as_array(anchor)[3] > threshold
+    alive = state_to_float64(anchor)[3] > threshold
     masks = []
     for name in branches[1:]:
         state = anchor.clone()
@@ -519,7 +202,7 @@ def perturbations(
                 "actual_rms_in_target": rms(delta[:, mask]),
             }
         else:
-            details = erasure_plan[name]
+            details = erasures[name]
             erase_mask = details["mask"]
             state[:, :, torch.as_tensor(erase_mask, device=state.device)] = 0
             masks.append(erase_mask)
@@ -533,31 +216,36 @@ def perturbations(
     return states, metadata, np.stack(masks)
 
 
-def paired_updates(
+def paired_step(
     model,
     states: list,
     reference: torch.Tensor,
     system: str,
-    cfg: Settings,
+    cfg: PairedRunSettings,
     shared_rng,
 ):
+    """Advance every condition one step from the same random stream.
+
+    Conditions then differ only by their perturbation; diverged states become None.
+    """
     next_states = []
     next_shared = shared_rng
     for state in states:
         if state is None:
             next_states.append(None)
             continue
-        restore_rng(shared_rng, state.device)
-        result = update(model, state, reference, system, cfg)
-        next_shared = capture_rng(state.device)
+        restore_rng_state(shared_rng, state.device)
+        result = restored_update(model, state, reference, system, cfg)
+        next_shared = capture_rng_state(state.device)
         next_states.append(result if bool(torch.isfinite(result).all()) else None)
     return next_states, next_shared
 
 
-def measure(state, control, target, cfg: Settings, local: LocalPCA):
-    values = np.full(len(METRICS), np.nan)
+def measure_state(state, control, target, cfg: PairedRunSettings, local: LocalPCA):
+    """Trajectory metrics of one state and its coordinates in the local hidden-state PCA."""
+    values = np.full(len(TRAJECTORY_METRICS), np.nan)
     for name, value in zip(
-        MORPHOLOGY_METRICS, morphology_metrics(state, target, cfg.alpha_threshold), strict=True
+        REGIME_METRIC_NAMES, regime_metrics(state, target, cfg.alpha_threshold), strict=True
     ):
         values[METRIC_INDEX[name]] = value
     if control is not None:
@@ -567,7 +255,7 @@ def measure(state, control, target, cfg: Settings, local: LocalPCA):
     return values, scores
 
 
-def snapshot_schedule(cfg: Settings) -> list[int]:
+def snapshot_schedule(cfg: PairedRunSettings) -> list[int]:
     return sorted(
         {
             step
@@ -598,12 +286,12 @@ def simulate(
     replicate,
     regime,
     cfg,
-    erasure_plan,
+    erasures,
 ):
     """Record hidden projections and selected metrics without changing the paired simulation."""
-    branches = condition_names(erasure_plan)
-    target_array, mature_array = as_array(target), as_array(mature)
-    seed_nca(cfg.seed + 1_000_000 + replicate, target.device)
+    branches = condition_names(erasures)
+    target_array, mature_array = state_to_float64(target), state_to_float64(mature)
+    seed_everything(cfg.seed + CONTINUATION_SEED_OFFSET + replicate, target.device)
     state = mature.clone()
     pre_states = []
     for step in range(cfg.perturb_step + 1):
@@ -613,25 +301,25 @@ def simulate(
                 "reason": "nonfinite_before_perturbation",
                 "step": step,
             }
-        pre_states.append(as_array(state).astype(np.float32))
+        pre_states.append(state_to_float64(state).astype(np.float32))
         if step < cfg.perturb_step:
-            state = update(model, state, mature, system, cfg)
-    shared_rng = capture_rng(target.device)
+            state = restored_update(model, state, mature, system, cfg)
+    shared_rng = capture_rng_state(target.device)
     pre_states = np.stack(pre_states)
     reference = pre_states[cfg.reference_start : cfg.perturb_step]
     local = fit_local_pca(reference[:, 4:], cfg.pca_components, cfg.seed + replicate)
-    states, perturbation_metadata, erase_masks = perturbations(
+    states, perturbation_metadata, erase_masks = perturbed_states(
         state,
         target_array,
         reference,
-        cfg.seed + 3_000_000 + replicate,
+        cfg.seed + PERTURBATION_SEED_OFFSET + replicate,
         cfg.alpha_threshold,
-        erasure_plan,
+        erasures,
         branches,
     )
     shape = (len(branches), cfg.horizon + 1)
-    curves = np.full((*shape, len(METRICS)), np.nan)
-    control_morphology = np.full((*shape, len(CONTROL_MORPHOLOGY_METRICS)), np.nan)
+    curves = np.full((*shape, len(TRAJECTORY_METRICS)), np.nan)
+    control_morphology = np.full((*shape, len(CONTROL_METRIC_NAMES)), np.nan)
     coordinates = np.full((*shape, len(local.components)), np.nan, dtype=np.float32)
     in_target = np.zeros(shape, dtype=bool)
     divergence = np.full(len(branches), -1, dtype=np.int64)
@@ -642,13 +330,11 @@ def simulate(
     snap_indices = {step: index for index, step in enumerate(snap_steps)}
 
     def record(branch, step, array, control):
-        values, scores = measure(array, control, target_array, cfg, local)
+        values, scores = measure_state(array, control, target_array, cfg, local)
         curves[branch, step] = values
-        control_morphology[branch, step] = control_morphology_metrics(
-            array, control, cfg.alpha_threshold
-        )
+        control_morphology[branch, step] = control_metrics(array, control, cfg.alpha_threshold)
         coordinates[branch, step] = scores
-        in_target[branch, step] = inside_regime(values, regime)
+        in_target[branch, step] = in_target_regime(values, regime)
         if step in snap_indices:
             snapshots[branch, snap_indices[step]] = array[:4]
 
@@ -663,7 +349,7 @@ def simulate(
             if step < cfg.perturb_step:
                 snapshots[branch, index] = snapshots[0, index]
     for step in range(cfg.perturb_step, cfg.horizon + 1):
-        arrays = [None if state is None else as_array(state) for state in states]
+        arrays = [None if state is None else state_to_float64(state) for state in states]
         for branch, array in enumerate(arrays):
             if array is None:
                 if divergence[branch] == -1:
@@ -672,11 +358,11 @@ def simulate(
             record(branch, step, array, arrays[0])
         if step == cfg.horizon or all(state is None for state in states):
             break
-        states, shared_rng = paired_updates(model, states, mature, system, cfg, shared_rng)
+        states, shared_rng = paired_step(model, states, mature, system, cfg, shared_rng)
     payload = {
         "steps": np.arange(cfg.horizon + 1),
         "branch_names": np.asarray(branches),
-        "metric_names": np.asarray(METRICS),
+        "metric_names": np.asarray(TRAJECTORY_METRICS),
         "metrics": curves,
         "control_morphology": control_morphology,
         "hidden_scores": coordinates,
@@ -714,8 +400,8 @@ def simulate(
         "fit_steps_inclusive": [cfg.reference_start, split_step - 1],
         "validation_steps_inclusive": [split_step, cfg.perturb_step - 1],
         "in_target_before_pulse": bool(
-            inside_regime(
-                morphology_metrics(pre_states[-1], target_array, cfg.alpha_threshold), regime
+            in_target_regime(
+                regime_metrics(pre_states[-1], target_array, cfg.alpha_threshold), regime
             )
         ),
         "timing": "t=0 is target attainment; t=pulse contains the post-pulse state.",
@@ -731,13 +417,13 @@ def replay_snapshots(
     mature: torch.Tensor,
     system: str,
     replicate: int,
-    cfg: Settings,
+    cfg: PairedRunSettings,
     expected_pre_pulse: np.ndarray,
     expected_metrics: np.ndarray,
     branches,
-    erasure_plan: dict,
+    erasures: dict,
     *,
-    control_metrics: np.ndarray | None = None,
+    control_comparison: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Replay saved trajectories for snapshots and optional stepwise control comparisons."""
     steps = np.asarray(snapshot_schedule(cfg), dtype=np.int64)
@@ -745,17 +431,17 @@ def replay_snapshots(
     snapshots = np.full(
         (len(branches), len(steps), 4, *target.shape[-2:]), np.nan, dtype=np.float32
     )
-    seed_nca(cfg.seed + 1_000_000 + replicate, target.device)
+    seed_everything(cfg.seed + CONTINUATION_SEED_OFFSET + replicate, target.device)
     state = mature.clone()
     reference = []
-    target_array = as_array(target)
+    target_array = state_to_float64(target)
 
     def record(branch, step, array, control):
-        measured = morphology_metrics(array, target_array, cfg.alpha_threshold)
-        saved = expected_metrics[branch, step, : len(MORPHOLOGY_METRICS)]
+        measured = regime_metrics(array, target_array, cfg.alpha_threshold)
+        saved = expected_metrics[branch, step, : len(REGIME_METRIC_NAMES)]
         if not np.allclose(measured, saved, rtol=1e-5, atol=1e-6, equal_nan=True):
             raise ValueError(f"Replayed t={step} differs from saved metrics for {branches[branch]}")
-        if control_metrics is not None:
+        if control_comparison is not None:
             distance = rms(array[4:] - control[4:]) if control is not None else np.nan
             if not np.isclose(
                 distance,
@@ -765,95 +451,68 @@ def replay_snapshots(
                 equal_nan=True,
             ):
                 raise ValueError(f"Paired replay differs for {branches[branch]} at t={step}")
-            control_metrics[branch, step] = control_morphology_metrics(
-                array, control, cfg.alpha_threshold
-            )
+            control_comparison[branch, step] = control_metrics(array, control, cfg.alpha_threshold)
         if step in indices:
             snapshots[branch, indices[step]] = array[:4]
 
     for step in range(cfg.perturb_step):
-        if step in indices or control_metrics is not None:
-            array = as_array(state)
+        if step in indices or control_comparison is not None:
+            array = state_to_float64(state)
             for branch in range(len(branches)):
                 record(branch, step, array, array)
         if step >= cfg.reference_start:
-            reference.append(as_array(state).astype(np.float32))
-        state = update(model, state, mature, system, cfg)
+            reference.append(state_to_float64(state).astype(np.float32))
+        state = restored_update(model, state, mature, system, cfg)
         if not bool(torch.isfinite(state).all()):
             raise ValueError(f"Non-finite pre-pulse state at t={step + 1}")
-    pre_pulse = as_array(state).astype(np.float32)
+    pre_pulse = state_to_float64(state).astype(np.float32)
     if not np.array_equal(pre_pulse, expected_pre_pulse):
         raise ValueError(
             f"Replayed t={cfg.perturb_step} differs from the saved run; use the original checkpoint and device"
         )
-    shared_rng = capture_rng(target.device)
-    states, _, _ = perturbations(
+    shared_rng = capture_rng_state(target.device)
+    states, _, _ = perturbed_states(
         state,
-        as_array(target),
+        state_to_float64(target),
         np.stack(reference),
-        cfg.seed + 3_000_000 + replicate,
+        cfg.seed + PERTURBATION_SEED_OFFSET + replicate,
         cfg.alpha_threshold,
-        erasure_plan,
+        erasures,
         branches,
     )
     for step in range(cfg.perturb_step, cfg.horizon + 1):
-        if step in indices or control_metrics is not None:
-            arrays = [None if state is None else as_array(state) for state in states]
+        if step in indices or control_comparison is not None:
+            arrays = [None if state is None else state_to_float64(state) for state in states]
             for branch, array in enumerate(arrays):
                 if array is None:
-                    if np.isfinite(expected_metrics[branch, step, : len(MORPHOLOGY_METRICS)]).any():
+                    if np.isfinite(
+                        expected_metrics[branch, step, : len(REGIME_METRIC_NAMES)]
+                    ).any():
                         raise ValueError(f"Replayed {branches[branch]} diverged early at t={step}")
                     continue
                 record(branch, step, array, arrays[0])
         if step == cfg.horizon or all(branch_state is None for branch_state in states):
             break
-        states, shared_rng = paired_updates(model, states, mature, system, cfg, shared_rng)
+        states, shared_rng = paired_step(model, states, mature, system, cfg, shared_rng)
     return steps, snapshots
 
 
 def train(args) -> None:
-    device = get_device(args.device)
-    for morphology in args.morphologies:
-        for system in args.systems:
-            output = checkpoint_path(
-                Path(args.checkpoint_root), morphology, system, args.checkpoint_tag
-            )
-            if output.exists():
-                print(f"Preserving existing checkpoint: {output}", flush=True)
-                continue
-            seed_nca(args.training_seed, device)
-            target = load_distill_target(Path(args.data_dir) / f"{morphology}.png", device=device)
-            model = GrowingNCA().to(device)
-            variant = "persistent" if system == "persistent" else "growing"
-            cfg = TrainingConfig(mode=variant)
-            trainer = train_persistent if variant == "persistent" else train_growing
-            print(
-                f"Training {morphology} / {variant}: {cfg.training_iterations} iterations",
-                flush=True,
-            )
-            trainer(model, target, cfg, output, output.with_name("loss.txt"))
-            save_json(
-                output.with_name("training_metadata.json"),
-                {
-                    "training": asdict(cfg),
-                    "seed": args.training_seed,
-                    "device": str(device),
-                    "target_sha256": file_sha256(Path(args.data_dir) / f"{morphology}.png"),
-                    "checkpoint_sha256": file_sha256(output),
-                    "torch": str(torch.__version__),
-                    "channels": 16,
-                    "hidden_size": 128,
-                    "target_size": 40,
-                    "padding": 16,
-                },
-            )
-            print(f"Saved {output}", flush=True)
+    train_missing_checkpoints(
+        args.morphologies,
+        args.systems,
+        checkpoint_root=Path(args.checkpoint_root),
+        checkpoint_tag=args.checkpoint_tag,
+        data_dir=Path(args.data_dir),
+        device=args.device,
+        training_seed=args.training_seed,
+    )
 
 
 def run(args) -> None:
     from threadpoolctl import threadpool_limits
 
-    cfg = Settings(
+    cfg = PairedRunSettings(
         **{
             key: getattr(args, key)
             for key in (
@@ -883,7 +542,7 @@ def run(args) -> None:
     for morphology in args.morphologies:
         target_path = Path(args.data_dir) / f"{morphology}.png"
         target = load_distill_target(target_path, cfg.target_size, cfg.padding, device)
-        erasure_plan = primitive_erasure_plan(as_array(target), morphology, cfg)
+        erasures = anatomical_erasures(state_to_float64(target), morphology, cfg)
         folder = Path(args.output_root) / morphology / args.checkpoint_tag
         folder.mkdir(parents=True, exist_ok=True)
         paths = {
@@ -898,11 +557,11 @@ def run(args) -> None:
                 if morphology == "butterfly"
                 else "persistent_vs_mature_restore_primitive_erasure_v3"
             ),
-            "recorded_metrics": list(METRICS),
-            "branch_names": list(condition_names(erasure_plan)),
+            "recorded_metrics": list(TRAJECTORY_METRICS),
+            "branch_names": list(condition_names(erasures)),
             "erasure_regions": {
                 name: {key: value for key, value in detail.items() if key != "mask"}
-                for name, detail in erasure_plan.items()
+                for name, detail in erasures.items()
             },
             "settings": asdict(cfg),
             "morphology": morphology,
@@ -942,17 +601,17 @@ def run(args) -> None:
             )
             for system, path in paths.items()
         }
-        plot_erasure_plan(as_array(target), erasure_plan, folder / "primitive_erase_masks.png")
+        plot_erasure_plan(state_to_float64(target), erasures, folder / "primitive_erase_masks.png")
         regime_path = folder / "calibration.json"
         if regime_path.exists():
             regime = json.loads(regime_path.read_text())
         else:
-            regime, records = calibrate(models, target, cfg)
+            regime, records = calibrate_target_regime(models, target, cfg)
             save_npz(
                 folder / "calibration_metrics.npz",
                 records=records,
                 systems=np.asarray(SYSTEMS),
-                metric_names=np.asarray(MORPHOLOGY_METRICS),
+                metric_names=np.asarray(REGIME_METRIC_NAMES),
             )
             save_json(regime_path, regime)
         for system, model in models.items():
@@ -973,7 +632,7 @@ def run(args) -> None:
                     f"Recording {morphology}/{system}, replicate {replicate + 1}/{args.replicates}",
                     flush=True,
                 )
-                mature, mature_step, reason = develop(
+                mature, mature_step, reason = develop_to_target(
                     model, target, regime, cfg, cfg.seed + replicate
                 )
                 if mature is None:
@@ -989,7 +648,7 @@ def run(args) -> None:
                     continue
                 with threadpool_limits(limits=1):
                     payload, metadata = simulate(
-                        model, target, mature, system, replicate, regime, cfg, erasure_plan
+                        model, target, mature, system, replicate, regime, cfg, erasures
                     )
                 metadata.update(
                     {
@@ -997,8 +656,8 @@ def run(args) -> None:
                         "replicate": replicate,
                         "mature_step": mature_step,
                         "development_seed": cfg.seed + replicate,
-                        "continuation_seed": cfg.seed + 1_000_000 + replicate,
-                        "perturbation_seed": cfg.seed + 3_000_000 + replicate,
+                        "continuation_seed": cfg.seed + CONTINUATION_SEED_OFFSET + replicate,
+                        "perturbation_seed": cfg.seed + PERTURBATION_SEED_OFFSET + replicate,
                     }
                 )
                 if payload:
@@ -1007,13 +666,13 @@ def run(args) -> None:
                 print(f"Saved {result_dir}", flush=True)
 
 
-def recovery_rows(payload: dict, metadata: dict, cfg: Settings) -> list[dict]:
+def recovery_rows(payload: dict, metadata: dict, cfg: PairedRunSettings) -> list[dict]:
     pulse = cfg.perturb_step
     late = slice(max(pulse + 1, cfg.horizon - 199), cfg.horizon + 1)
     metrics = payload["metrics"]
     local = metadata["local_pca"]["hidden"]
     reference_stationary = bool(local["approximately_stationary_heuristic"])
-    morphology_indices = [METRIC_INDEX[name] for name in MORPHOLOGY_METRICS]
+    morphology_indices = [METRIC_INDEX[name] for name in REGIME_METRIC_NAMES]
     control_finite = bool(
         payload["divergence_step"][0] < 0
         and np.isfinite(metrics[0, late][:, morphology_indices]).all()
@@ -1027,7 +686,7 @@ def recovery_rows(payload: dict, metadata: dict, cfg: Settings) -> list[dict]:
         first_exit = int(exits[0]) if exits.size else None
         recovery = None
         if first_exit is not None:
-            returned = first_sustained(flags[first_exit + 1 :], cfg.recovery_patience)
+            returned = first_sustained_step(flags[first_exit + 1 :], cfg.recovery_patience)
             if returned is not None:
                 recovery = first_exit + 1 + returned
         divergence = int(payload["divergence_step"][branch])
@@ -1046,7 +705,7 @@ def recovery_rows(payload: dict, metadata: dict, cfg: Settings) -> list[dict]:
         )
         close = np.isfinite(distance) & (distance <= 0.1 * initial)
         pair_return = (
-            first_sustained(close[pulse:], cfg.recovery_patience) if pair_eligible else None
+            first_sustained_step(close[pulse:], cfg.recovery_patience) if pair_eligible else None
         )
         finite_distance = distance[late][np.isfinite(distance[late])]
         rows.append(
@@ -1098,7 +757,7 @@ def result_folders(args):
                 yield morphology, folder
 
 
-def wilson(successes: int, count: int) -> tuple[float, float]:
+def wilson_interval(successes: int, count: int) -> tuple[float, float]:
     if not count:
         return float("nan"), float("nan")
     z = 1.959963984540054
@@ -1108,7 +767,7 @@ def wilson(successes: int, count: int) -> tuple[float, float]:
     return float(center - half), float(center + half)
 
 
-def aggregate(rows: list[dict], bootstrap_samples: int, seed: int):
+def summarize_recovery(rows: list[dict], bootstrap_samples: int, seed: int):
     endpoints = {
         "morphology_retained_or_recovered": "in_target_before_pulse",
         "morphology_never_left_target": "in_target_before_pulse",
@@ -1135,7 +794,7 @@ def aggregate(rows: list[dict], bootstrap_samples: int, seed: int):
                 eligible = [r for r in selected if r[eligibility]]
                 by_system[system] = {r["replicate"]: r for r in eligible}
                 successes = sum(bool(r[endpoint]) for r in eligible)
-                low, high = wilson(successes, len(eligible))
+                low, high = wilson_interval(successes, len(eligible))
                 delays = [
                     r["first_morphology_recovery_delay"]
                     for r in eligible
@@ -1210,7 +869,7 @@ def analyze(args) -> None:
     found = False
     for morphology, folder in result_folders(args):
         found = True
-        cfg = Settings(**json.loads((folder / "manifest.json").read_text())["settings"])
+        cfg = PairedRunSettings(**json.loads((folder / "manifest.json").read_text())["settings"])
         output = folder / "analysis"
         output.mkdir(exist_ok=True)
         rows, exclusions = [], []
@@ -1230,7 +889,7 @@ def analyze(args) -> None:
                     )
                     continue
                 payload = load_payload(result_dir)
-                payload["in_target"] = inside_regime(payload["metrics"], regime)
+                payload["in_target"] = in_target_regime(payload["metrics"], regime)
                 rows.extend(
                     {
                         "morphology": morphology,
@@ -1240,7 +899,11 @@ def analyze(args) -> None:
                         **row,
                         **{
                             key: metadata.get(key)
-                            for key in ("development_seed", "continuation_seed", "perturbation_seed")
+                            for key in (
+                                "development_seed",
+                                "continuation_seed",
+                                "perturbation_seed",
+                            )
                         },
                     }
                     for row in recovery_rows(payload, metadata, cfg)
@@ -1250,14 +913,16 @@ def analyze(args) -> None:
         if not rows:
             print(f"No completed trajectories in {folder}", flush=True)
             continue
-        summaries, comparisons = aggregate(rows, args.bootstrap_samples, cfg.seed + 4_000_000)
+        summaries, comparisons = summarize_recovery(
+            rows, args.bootstrap_samples, cfg.seed + BOOTSTRAP_SEED_OFFSET
+        )
         write_csv(output / "recovery_by_replica.csv", rows)
         write_csv(output / "recovery_summary.csv", summaries)
         write_csv(output / "paired_model_comparison.csv", comparisons)
         save_json(
             output / "analysis_settings.json",
             {
-                "metrics": list(METRICS),
+                "metrics": list(TRAJECTORY_METRICS),
                 "morphology_evaluation": regime,
                 "morphology_definition": "Raw RGBA MSE over the full grid; alpha > 0.1 for IoU and area. "
                 "All three thresholds must pass. Development calibration is unchanged.",
@@ -1291,12 +956,12 @@ def load_payload(result_dir: Path) -> dict:
     """Read retained conditions and metrics from both current and older archives."""
     with np.load(result_dir / "trajectories.npz", allow_pickle=False) as archive:
         names = archive["metric_names"].tolist()
-        missing = set(METRICS) - set(names)
+        missing = set(TRAJECTORY_METRICS) - set(names)
         if missing:
             raise ValueError(f"{result_dir}: missing metrics {sorted(missing)}")
         payload = {
-            "metrics": archive["metrics"][..., [names.index(name) for name in METRICS]],
-            "metric_names": np.asarray(METRICS),
+            "metrics": archive["metrics"][..., [names.index(name) for name in TRAJECTORY_METRICS]],
+            "metric_names": np.asarray(TRAJECTORY_METRICS),
         }
         for key in (
             "steps",
@@ -1339,11 +1004,11 @@ def load_control_comparison(result_dir, payload):
                 str(archive["source_sha256"]) != file_sha256(result_dir / "trajectories.npz")
                 or not np.array_equal(archive["steps"], payload["steps"])
                 or not np.array_equal(archive["branch_names"], payload["branch_names"])
-                or tuple(archive["metric_names"]) != CONTROL_MORPHOLOGY_METRICS
+                or tuple(archive["metric_names"]) != CONTROL_METRIC_NAMES
             ):
                 raise ValueError(f"Control comparison does not match the saved run: {path}")
             values = archive["metrics"]
-    expected = (*payload["metrics"].shape[:2], len(CONTROL_MORPHOLOGY_METRICS))
+    expected = (*payload["metrics"].shape[:2], len(CONTROL_METRIC_NAMES))
     if values.shape != expected:
         raise ValueError(f"Invalid control comparison shape in {result_dir}")
     return values
@@ -1366,27 +1031,8 @@ def select_replicas(directories: list[Path]) -> list[Path]:
     return [candidates[index] for index in np.argsort(distance, kind="stable")[:3]]
 
 
-def plotting():
-    import matplotlib
-
-    matplotlib.use("Agg")
-    from matplotlib import pyplot as plt
-
-    return plt
-
-
-def finish_figure(plt, figure, path: Path) -> None:
-    figure.savefig(path, dpi=150, bbox_inches="tight")
-    plt.close(figure)
-
-
-def display_rgba(rgba: np.ndarray) -> np.ndarray:
-    alpha = np.clip(rgba[3:4], 0, 1)
-    return np.clip(rgba[:3] + 1 - alpha, 0, 1).transpose(1, 2, 0)
-
-
 def plot_erasure_plan(target: np.ndarray, plan: dict, path: Path) -> None:
-    plt = plotting()
+    plt = pyplot()
     figure, axes = plt.subplots(2, len(plan), figsize=(3 * len(plan), 6), squeeze=False)
     for column, ((name, detail), label) in enumerate(
         zip(plan.items(), condition_labels(plan), strict=True)
@@ -1394,11 +1040,11 @@ def plot_erasure_plan(target: np.ndarray, plan: dict, path: Path) -> None:
         mask = detail["mask"]
         overlay = np.zeros((*mask.shape, 4))
         overlay[mask] = (0.9, 0.1, 0.15, 0.8)
-        axes[0, column].imshow(display_rgba(target))
+        axes[0, column].imshow(rgba_on_white(target))
         axes[0, column].imshow(overlay)
         erased = target.copy()
         erased[:, mask] = 0
-        axes[1, column].imshow(display_rgba(erased))
+        axes[1, column].imshow(rgba_on_white(erased))
         axes[0, column].set_title(
             f"{label}\n{detail['removed_target_pixels']} pixels ({detail['actual_target_fraction']:.2%} of target)",
             fontsize=10,
@@ -1409,23 +1055,23 @@ def plot_erasure_plan(target: np.ndarray, plan: dict, path: Path) -> None:
         axis.set_yticks([])
     figure.suptitle("Primitive erasure: identical target area per region; red = removed cells")
     figure.tight_layout()
-    finish_figure(plt, figure, path)
+    save_figure(figure, path)
 
 
 def preview_erasure(args) -> None:
-    cfg = Settings(erase_fraction=args.erase_fraction)
+    cfg = PairedRunSettings(erase_fraction=args.erase_fraction)
     cfg.validate()
     output = Path(args.output_root) / "mask_preview"
     output.mkdir(parents=True, exist_ok=True)
     for morphology in args.morphologies:
-        target = as_array(load_distill_target(Path(args.data_dir) / f"{morphology}.png"))
-        plan = primitive_erasure_plan(target, morphology, cfg)
+        target = state_to_float64(load_distill_target(Path(args.data_dir) / f"{morphology}.png"))
+        plan = anatomical_erasures(target, morphology, cfg)
         path = output / f"{morphology}.png"
         plot_erasure_plan(target, plan, path)
         print(f"Saved {path}", flush=True)
 
 
-def plot_snapshots(plt, payload: dict, result_dir: Path, cfg: Settings) -> None:
+def plot_snapshots(plt, payload: dict, result_dir: Path, cfg: PairedRunSettings) -> None:
     branches = payload["branch_names"]
     snap_steps = payload["snapshot_steps"]
     if not snap_steps.size:
@@ -1449,7 +1095,7 @@ def plot_snapshots(plt, payload: dict, result_dir: Path, cfg: Settings) -> None:
                 else payload["snapshots"][branch, snapshot_index]
             )
             if np.isfinite(rgba).all():
-                axis.imshow(display_rgba(rgba))
+                axis.imshow(rgba_on_white(rgba))
             else:
                 axis.text(
                     0.5,
@@ -1470,15 +1116,15 @@ def plot_snapshots(plt, payload: dict, result_dir: Path, cfg: Settings) -> None:
             if column == 0:
                 axis.set_ylabel(label, fontsize=8)
     figure.tight_layout()
-    finish_figure(plt, figure, result_dir / "perturbation_snapshots.png")
+    save_figure(figure, result_dir / "perturbation_snapshots.png")
 
 
-def plot_replica(result_dir: Path, cfg: Settings, output_dir: Path) -> None:
+def plot_replica(result_dir: Path, cfg: PairedRunSettings, output_dir: Path) -> None:
     from matplotlib.colors import Normalize
     from matplotlib.lines import Line2D
     from matplotlib.ticker import MaxNLocator
 
-    plt = plotting()
+    plt = pyplot()
     payload = load_payload(result_dir)
     scores, steps = payload["hidden_scores"], payload["steps"]
     branches = payload["branch_names"]
@@ -1572,13 +1218,13 @@ def plot_replica(result_dir: Path, cfg: Settings, output_dir: Path) -> None:
             "Axes fitted only before perturbation; geometry does not prove an attractor",
             fontsize=12,
         )
-        finish_figure(plt, figure, output_dir / f"hidden_pca_{dimension}d.png")
+        save_figure(figure, output_dir / f"hidden_pca_{dimension}d.png")
 
 
-def plot_population(folder: Path, cfg: Settings, *, control_only=False) -> None:
+def plot_population(folder: Path, cfg: PairedRunSettings, *, control_only=False) -> None:
     import warnings
 
-    plt = plotting()
+    plt = pyplot()
     data, comparisons, branches = {}, {}, None
     for system in SYSTEMS:
         replicas, control_replicas = [], []
@@ -1626,11 +1272,11 @@ def plot_population(folder: Path, cfg: Settings, *, control_only=False) -> None:
         figures += (
             (
                 "morphological_deviation_from_control.png",
-                CONTROL_MORPHOLOGY_METRICS,
+                CONTROL_METRIC_NAMES,
                 ("Global RGBA MSE to paired control", "Alpha-mask IoU with paired control"),
                 "Morphological Deviation from the Time-Matched Unperturbed Control",
                 comparisons,
-                {name: index for index, name in enumerate(CONTROL_MORPHOLOGY_METRICS)},
+                {name: index for index, name in enumerate(CONTROL_METRIC_NAMES)},
             ),
         )
     else:
@@ -1655,7 +1301,7 @@ def plot_population(folder: Path, cfg: Settings, *, control_only=False) -> None:
             for row, (name, label) in enumerate(zip(names, labels, strict=True)):
                 axis = axes[row, column]
                 for branch, (branch_label, color) in enumerate(
-                    zip(condition_labels(branches), COLORS)
+                    zip(condition_labels(branches), CONDITION_COLORS)
                 ):
                     curves = values[:, branch, :, metric_indices[name]].copy()
                     curves[~np.isfinite(curves)] = np.nan
@@ -1689,7 +1335,7 @@ def plot_population(folder: Path, cfg: Settings, *, control_only=False) -> None:
         if not handles:
             handles = [
                 plt.Line2D([], [], color=color, label=label)
-                for label, color in zip(condition_labels(branches), COLORS)
+                for label, color in zip(condition_labels(branches), CONDITION_COLORS)
             ]
         handles.append(
             plt.Line2D(
@@ -1701,7 +1347,7 @@ def plot_population(folder: Path, cfg: Settings, *, control_only=False) -> None:
             f"{folder.parent.name}: {title}\nMedian and IQR across rollout replicates",
             fontsize=12,
         )
-        finish_figure(plt, figure, output / filename)
+        save_figure(figure, output / filename)
 
 
 def compare_control(args) -> None:
@@ -1711,7 +1357,7 @@ def compare_control(args) -> None:
     for morphology, folder in result_folders(args):
         found = True
         manifest = json.loads((folder / "manifest.json").read_text())
-        cfg = Settings(**manifest["settings"])
+        cfg = PairedRunSettings(**manifest["settings"])
         target = None
         counts = {}
         for system in SYSTEMS:
@@ -1762,7 +1408,7 @@ def compare_control(args) -> None:
                         )
                     }
                     values = np.full(
-                        (*payload["metrics"].shape[:2], len(CONTROL_MORPHOLOGY_METRICS)), np.nan
+                        (*payload["metrics"].shape[:2], len(CONTROL_METRIC_NAMES)), np.nan
                     )
                     print(
                         f"Control comparison replay: {morphology}/{system}/{result_dir.name}",
@@ -1780,7 +1426,7 @@ def compare_control(args) -> None:
                             payload["metrics"],
                             branches,
                             plan,
-                            control_metrics=values,
+                            control_comparison=values,
                         )
                     if file_sha256(archive_path) != source_hash:
                         raise ValueError(f"Saved trajectory changed during replay: {archive_path}")
@@ -1788,7 +1434,7 @@ def compare_control(args) -> None:
                         result_dir / "morphology_control_comparison.npz",
                         steps=payload["steps"],
                         branch_names=payload["branch_names"],
-                        metric_names=np.asarray(CONTROL_MORPHOLOGY_METRICS),
+                        metric_names=np.asarray(CONTROL_METRIC_NAMES),
                         metrics=values,
                         source_sha256=np.asarray(source_hash),
                     )
@@ -1803,7 +1449,7 @@ def compare_control(args) -> None:
         save_json(
             output / "control_comparison_settings.json",
             {
-                "metrics": list(CONTROL_MORPHOLOGY_METRICS),
+                "metrics": list(CONTROL_METRIC_NAMES),
                 "reference": "Paired unperturbed trajectory at the SAME simulation step, not a fixed snapshot",
                 "rgba_control_mse": "Raw RGBA MSE over the full grid, including background; zero means identical RGBA",
                 "alpha_control_iou": f"IoU between alpha masks > {cfg.alpha_threshold}; one means identical masks (including two empty masks)",
@@ -1823,7 +1469,7 @@ def plot(args) -> None:
     found = False
     for _, folder in result_folders(args):
         found = True
-        cfg = Settings(**json.loads((folder / "manifest.json").read_text())["settings"])
+        cfg = PairedRunSettings(**json.loads((folder / "manifest.json").read_text())["settings"])
         (folder / "analysis").mkdir(exist_ok=True)
         plot_population(folder, cfg)
         selection = {}
@@ -1861,12 +1507,12 @@ def plot(args) -> None:
 def regenerate_snapshots(args) -> None:
     from threadpoolctl import threadpool_limits
 
-    plt = plotting()
+    plt = pyplot()
     found = False
     for morphology, folder in result_folders(args):
         found = True
         manifest = json.loads((folder / "manifest.json").read_text())
-        cfg = Settings(**manifest["settings"])
+        cfg = PairedRunSettings(**manifest["settings"])
         device = get_device(manifest["device"])
         target_path = Path(manifest["target_path"])
         target = None
@@ -1932,7 +1578,7 @@ def regenerate_snapshots(args) -> None:
                             ).unsqueeze(0)
                             print(f"Replaying {morphology}/{system}/{replicate:03d}", flush=True)
                             metadata = json.loads((result_dir / "metadata.json").read_text())
-                            erasure_plan = {
+                            erasures = {
                                 name: {**metadata["perturbations"][name], "mask": mask}
                                 for name, mask in zip(
                                     [name for name in branches if name.startswith("erase_")],
@@ -1951,7 +1597,7 @@ def regenerate_snapshots(args) -> None:
                                     pre_pulse,
                                     load_payload(result_dir)["metrics"],
                                     branches,
-                                    erasure_plan,
+                                    erasures,
                                 )
                             save_npz(
                                 replay_path,

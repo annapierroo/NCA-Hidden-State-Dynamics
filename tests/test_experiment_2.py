@@ -1,4 +1,3 @@
-import errno
 import json
 import sys
 from argparse import Namespace
@@ -9,6 +8,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+
+from latent_nca.anatomy import ANATOMICAL_REGIONS
 
 spec = spec_from_file_location(
     "experiment_2", Path(__file__).parents[1] / "scripts" / "experiment_2.py"
@@ -21,7 +22,7 @@ spec.loader.exec_module(experiment)
 def synthetic_erasure_plan(size=4, morphology="gecko"):
     plan = {}
     positions = ((size // 2, 1), (size // 2, size - 2), (size - 1, 1), (size - 1, size - 2))
-    for part, (y, x) in zip(experiment.PRIMITIVE_REGIONS[morphology], positions, strict=True):
+    for part, (y, x) in zip(ANATOMICAL_REGIONS[morphology], positions, strict=True):
         mask = np.zeros((size, size), dtype=bool)
         mask[y, x] = True
         plan[f"erase_{part}"] = {
@@ -41,14 +42,14 @@ class StochasticRule(torch.nn.Module):
 
 
 def test_mature_restore_does_not_change_rgba_or_reference():
-    cfg = experiment.Settings()
+    cfg = experiment.PairedRunSettings()
     model = StochasticRule()
     reference = torch.ones(1, 16, 4, 4)
     state = reference * 2
     torch.manual_seed(4)
     natural = model(state)
     torch.manual_seed(4)
-    restored = experiment.update(model, state, reference, "growing_restore", cfg)
+    restored = experiment.restored_update(model, state, reference, "growing_restore", cfg)
     assert torch.equal(restored[:, :4], natural[:, :4])
     assert torch.allclose(restored[:, 4:], 0.9 * natural[:, 4:] + 0.1 * reference[:, 4:])
     assert torch.all(reference == 1)
@@ -56,17 +57,17 @@ def test_mature_restore_does_not_change_rgba_or_reference():
 
 def test_all_branch_masks_are_paired():
     device = torch.device("cpu")
-    experiment.seed_nca(20, device)
-    common = experiment.capture_rng(device)
+    experiment.seed_everything(20, device)
+    common = experiment.capture_rng_state(device)
     reference = torch.ones(1, 16, 16, 16)
     states = [reference.clone() for _ in experiment.condition_names(synthetic_erasure_plan())]
     for _ in range(3):
-        states, common = experiment.paired_updates(
+        states, common = experiment.paired_step(
             StochasticRule(),
             states,
             reference,
             "persistent",
-            experiment.Settings(),
+            experiment.PairedRunSettings(),
             common,
         )
         for state in states[1:]:
@@ -79,7 +80,7 @@ def test_noise_and_erase_have_different_channel_scopes_and_do_not_consume_torch_
     target[3, :2] = 0
     history = np.ones((24, 16, 8, 8), dtype=np.float32)
     saved_rng = torch.random.get_rng_state()
-    states, metadata, disks = experiment.perturbations(
+    states, metadata, disks = experiment.perturbed_states(
         anchor, target, history, 8, 0.1, synthetic_erasure_plan(8)
     )
     assert torch.equal(torch.random.get_rng_state(), saved_rng)
@@ -121,10 +122,10 @@ def test_local_pca_fit_does_not_use_validation_states_and_detects_out_of_plane_m
 def test_anatomical_masks_are_equal_area_connected_and_confined_to_target(morphology):
     from scipy.ndimage import label
 
-    target = experiment.as_array(
+    target = experiment.state_to_float64(
         experiment.load_distill_target(Path(__file__).parents[1] / "data" / f"{morphology}.png")
     )
-    plan = experiment.primitive_erasure_plan(target, morphology, experiment.Settings())
+    plan = experiment.anatomical_erasures(target, morphology, experiment.PairedRunSettings())
     masks = np.stack([entry["mask"] for entry in plan.values()])
     counts = masks.sum(axis=(1, 2))
     if morphology == "gecko":
@@ -147,8 +148,8 @@ def test_anatomical_masks_are_equal_area_connected_and_confined_to_target(morpho
     for mask in masks:
         assert label(mask, structure=np.ones((3, 3)))[1] == 1
     with pytest.raises(ValueError, match="decrease --erase-fraction"):
-        experiment.primitive_erasure_plan(
-            target, morphology, replace(experiment.Settings(), erase_fraction=0.9)
+        experiment.anatomical_erasures(
+            target, morphology, replace(experiment.PairedRunSettings(), erase_fraction=0.9)
         )
 
 
@@ -184,7 +185,7 @@ def test_cli_defaults_are_the_new_protocol():
 @pytest.mark.parametrize("morphology", experiment.MORPHOLOGIES)
 def test_short_synthetic_pipeline_and_offline_analysis(tmp_path, morphology):
     cfg = replace(
-        experiment.Settings(),
+        experiment.PairedRunSettings(),
         perturb_step=30,
         reference_start=8,
         horizon=70,
@@ -226,7 +227,7 @@ def test_short_synthetic_pipeline_and_offline_analysis(tmp_path, morphology):
             np.testing.assert_array_equal(
                 frame[:, ~entry["mask"]], payload["pre_pulse_state"][:4, ~entry["mask"]]
             )
-        assert tuple(payload["metric_names"]) == experiment.METRICS
+        assert tuple(payload["metric_names"]) == experiment.TRAJECTORY_METRICS
         assert np.all(payload["metrics"][:, :30, experiment.METRIC_INDEX["hidden_pair_rms"]] == 0)
         assert np.all(payload["divergence_step"] == -1)
         assert set(metadata["local_pca"]) == {"hidden"}
@@ -285,26 +286,22 @@ def test_visible_comparison_uses_current_rgba_only_and_handles_empty_masks():
     control = np.ones((16, 4, 4))
     state = control.copy()
     state[4:] += 100
-    np.testing.assert_array_equal(
-        experiment.control_morphology_metrics(state, control, 0.1), [0, 1]
-    )
+    np.testing.assert_array_equal(experiment.control_metrics(state, control, 0.1), [0, 1])
     state[0] += 0.2
-    values = experiment.control_morphology_metrics(state, control, 0.1)
+    values = experiment.control_metrics(state, control, 0.1)
     np.testing.assert_allclose(values, [0.01, 1])
     changed_control = state.copy()
-    np.testing.assert_array_equal(
-        experiment.control_morphology_metrics(state, changed_control, 0.1), [0, 1]
-    )
+    np.testing.assert_array_equal(experiment.control_metrics(state, changed_control, 0.1), [0, 1])
     state[3, :2] = 0
-    assert experiment.control_morphology_metrics(state, control, 0.1)[1] == 0.5
+    assert experiment.control_metrics(state, control, 0.1)[1] == 0.5
     control[3] = state[3] = 0
-    assert experiment.control_morphology_metrics(state, control, 0.1)[1] == 1
-    assert np.isnan(experiment.control_morphology_metrics(state, None, 0.1)).all()
+    assert experiment.control_metrics(state, control, 0.1)[1] == 1
+    assert np.isnan(experiment.control_metrics(state, None, 0.1)).all()
 
 
 def test_control_comparison_backfills_all_steps_without_changing_saved_run(tmp_path, monkeypatch):
     cfg = replace(
-        experiment.Settings(),
+        experiment.PairedRunSettings(),
         perturb_step=30,
         reference_start=8,
         horizon=70,
@@ -367,7 +364,7 @@ def test_control_comparison_backfills_all_steps_without_changing_saved_run(tmp_p
     def unexpected_fit(*args):
         pytest.fail("Control comparison must not fit PCA or rerun calibration/development")
 
-    for name in ("fit_local_pca", "calibrate", "develop"):
+    for name in ("fit_local_pca", "calibrate_target_regime", "develop_to_target"):
         monkeypatch.setattr(experiment, name, unexpected_fit)
     args = experiment.build_parser().parse_args(
         ["compare-control", "--morphologies", "butterfly", "--output-root", str(tmp_path)]
@@ -392,7 +389,7 @@ def test_control_comparison_backfills_all_steps_without_changing_saved_run(tmp_p
 @pytest.mark.parametrize("bad_step", (2, 32))
 def test_control_comparison_checks_replay_at_steps_without_snapshots(bad_step):
     cfg = replace(
-        experiment.Settings(),
+        experiment.PairedRunSettings(),
         perturb_step=30,
         reference_start=8,
         horizon=70,
@@ -423,14 +420,14 @@ def test_control_comparison_checks_replay_at_steps_without_snapshots(bad_step):
             payload["metrics"],
             payload["branch_names"],
             plan,
-            control_metrics=np.full_like(payload["control_morphology"], np.nan),
+            control_comparison=np.full_like(payload["control_morphology"], np.nan),
         )
 
 
 @pytest.mark.parametrize("system", experiment.SYSTEMS)
 def test_snapshot_replay_matches_snapshots_recorded_during_run(system):
     cfg = replace(
-        experiment.Settings(),
+        experiment.PairedRunSettings(),
         perturb_step=30,
         reference_start=8,
         horizon=70,
@@ -468,7 +465,7 @@ def test_snapshots_command_fills_missing_image_without_changing_trajectory(
     tmp_path, monkeypatch, legacy
 ):
     cfg = replace(
-        experiment.Settings(),
+        experiment.PairedRunSettings(),
         perturb_step=30,
         reference_start=8,
         horizon=70,
@@ -565,7 +562,7 @@ def test_snapshots_command_fills_missing_image_without_changing_trajectory(
 
 
 def test_recovery_waits_for_delayed_visible_damage_before_counting_return():
-    cfg = replace(experiment.Settings(), perturb_step=30, reference_start=8, horizon=270)
+    cfg = replace(experiment.PairedRunSettings(), perturb_step=30, reference_start=8, horizon=270)
     payload, metadata = synthetic_recovery_payload(cfg)
     payload["in_target"][1, 35:45] = False
     rows = experiment.recovery_rows(payload, metadata, cfg)
@@ -576,34 +573,6 @@ def test_recovery_waits_for_delayed_visible_damage_before_counting_return():
     assert rows[1]["first_morphology_recovery_delay"] == 15
     assert rows[1]["morphology_recovered_after_exit"]
     assert not rows[1]["morphology_never_left_target"]
-
-
-def test_save_npz_rejects_low_disk_space_without_changing_archive(tmp_path, monkeypatch):
-    path = tmp_path / "trajectories.npz"
-    path.write_bytes(b"existing archive")
-    monkeypatch.setattr(experiment.shutil, "disk_usage", lambda _: Namespace(free=0))
-    with pytest.raises(OSError, match="Insufficient disk space") as caught:
-        experiment.save_npz(path, values=np.zeros(4))
-    assert caught.value.errno == errno.ENOSPC
-    assert path.read_bytes() == b"existing archive"
-    assert not path.with_suffix(".tmp.npz").exists()
-
-
-def test_save_npz_cleans_partial_write_and_preserves_archive(tmp_path, monkeypatch):
-    path = tmp_path / "trajectories.npz"
-    path.write_bytes(b"existing archive")
-    monkeypatch.setattr(experiment.shutil, "disk_usage", lambda _: Namespace(free=1024**3))
-
-    def interrupted_save(temporary, **payload):
-        temporary.write_bytes(b"partial write")
-        raise OSError(errno.ENOSPC, "No space left on device")
-
-    monkeypatch.setattr(experiment.np, "savez_compressed", interrupted_save)
-    with pytest.raises(OSError, match="unsaved replica must be repeated") as caught:
-        experiment.save_npz(path, values=np.zeros(4))
-    assert caught.value.errno == errno.ENOSPC
-    assert path.read_bytes() == b"existing archive"
-    assert not path.with_suffix(".tmp.npz").exists()
 
 
 def test_resume_skips_recorded_replicas_and_rejects_changed_checkpoints(tmp_path, monkeypatch):
@@ -635,9 +604,13 @@ def test_resume_skips_recorded_replicas_and_rejects_changed_checkpoints(tmp_path
     (Path(args.data_dir) / "gecko.png").write_bytes(b"synthetic target")
     monkeypatch.setattr(experiment, "load_growing_checkpoint", lambda *a, **kw: StochasticRule())
     monkeypatch.setattr(experiment, "load_distill_target", lambda *a, **kw: torch.ones(1, 4, 4, 4))
-    monkeypatch.setattr(experiment, "calibrate", lambda *a: ({"synthetic": True}, np.zeros((2, 2))))
-    monkeypatch.setattr(experiment, "develop", lambda *a: (torch.ones(1, 16, 4, 4), 70, None))
-    monkeypatch.setattr(experiment, "primitive_erasure_plan", lambda *a: synthetic_erasure_plan())
+    monkeypatch.setattr(
+        experiment, "calibrate_target_regime", lambda *a: ({"synthetic": True}, np.zeros((2, 2)))
+    )
+    monkeypatch.setattr(
+        experiment, "develop_to_target", lambda *a: (torch.ones(1, 16, 4, 4), 70, None)
+    )
+    monkeypatch.setattr(experiment, "anatomical_erasures", lambda *a: synthetic_erasure_plan())
     monkeypatch.setattr(experiment, "plot_erasure_plan", lambda *a: None)
 
     def fake_simulate(model, target, mature, system, replicate, regime, cfg, erasure_plan):
@@ -690,7 +663,7 @@ def test_constant_reference_has_finite_pca():
 def synthetic_recovery_payload(cfg):
     branches = experiment.condition_names(synthetic_erasure_plan())
     shape = (len(branches), cfg.horizon + 1)
-    metrics = np.zeros((*shape, len(experiment.METRICS)))
+    metrics = np.zeros((*shape, len(experiment.TRAJECTORY_METRICS)))
     metrics[..., experiment.METRIC_INDEX["alpha_iou"]] = 1
     metrics[..., experiment.METRIC_INDEX["area_ratio"]] = 1
     payload = {
@@ -713,7 +686,7 @@ def synthetic_recovery_payload(cfg):
 
 
 def test_morphology_and_paired_return_are_distinct_without_regime_classification():
-    cfg = replace(experiment.Settings(), perturb_step=30, reference_start=8, horizon=270)
+    cfg = replace(experiment.PairedRunSettings(), perturb_step=30, reference_start=8, horizon=270)
     payload, metadata = synthetic_recovery_payload(cfg)
     metrics = payload["metrics"]
     metrics[1:, 30, experiment.METRIC_INDEX["hidden_pair_rms"]] = 1
@@ -734,7 +707,7 @@ def test_morphology_and_paired_return_are_distinct_without_regime_classification
     assert rows[2]["first_paired_hidden_return_delay"] == 1
     assert not rows[3]["morphology_retained_or_recovered"]
     assert not rows[3]["paired_hidden_return"]
-    summaries, comparisons = experiment.aggregate(
+    summaries, comparisons = experiment.summarize_recovery(
         [
             {"system": system, "replicate": 0, **row}
             for system in experiment.SYSTEMS
@@ -761,7 +734,7 @@ def test_morphology_and_paired_return_are_distinct_without_regime_classification
 
 
 def test_morphology_recovery_does_not_depend_on_a_finite_paired_control():
-    cfg = replace(experiment.Settings(), perturb_step=30, reference_start=8, horizon=270)
+    cfg = replace(experiment.PairedRunSettings(), perturb_step=30, reference_start=8, horizon=270)
     payload, metadata = synthetic_recovery_payload(cfg)
     payload["metrics"][0, 100:] = np.nan
     payload["divergence_step"][0] = 100
@@ -773,17 +746,17 @@ def test_morphology_recovery_does_not_depend_on_a_finite_paired_control():
 
 
 def test_measure_and_reference_use_only_hidden_channels():
-    cfg = experiment.Settings()
+    cfg = experiment.PairedRunSettings()
     rng = np.random.default_rng(7)
     history = rng.normal(size=(40, 12, 3, 3))
     local = experiment.fit_local_pca(history, 3, 4)
     state = np.ones((16, 3, 3))
     state[4:] = history[0]
     target = np.ones((4, 3, 3))
-    first, scores = experiment.measure(state, state, target, cfg, local)
+    first, scores = experiment.measure_state(state, state, target, cfg, local)
     altered = state.copy()
     altered[:4] = 100
-    second, second_scores = experiment.measure(altered, state, target, cfg, local)
+    second, second_scores = experiment.measure_state(altered, state, target, cfg, local)
     np.testing.assert_array_equal(scores, second_scores)
     for name in ("hidden_pair_rms", "hidden_pca_residual"):
         assert first[experiment.METRIC_INDEX[name]] == second[experiment.METRIC_INDEX[name]]
@@ -793,7 +766,7 @@ def test_measure_and_reference_use_only_hidden_channels():
 
 
 def test_legacy_metric_columns_are_read_by_name_and_never_overwritten(tmp_path):
-    names = ("hidden_cloud_distance", "obsolete_metric", *reversed(experiment.METRICS))
+    names = ("hidden_cloud_distance", "obsolete_metric", *reversed(experiment.TRAJECTORY_METRICS))
     branches = ("control", "independent_control", "noise_0p1")
     values = np.broadcast_to(np.arange(len(names)), (3, 3, len(names))).copy()
     values[1] = -99
@@ -816,15 +789,15 @@ def test_legacy_metric_columns_are_read_by_name_and_never_overwritten(tmp_path):
     )
     before = experiment.file_sha256(path)
     payload = experiment.load_payload(tmp_path)
-    assert tuple(payload["metric_names"]) == experiment.METRICS
+    assert tuple(payload["metric_names"]) == experiment.TRAJECTORY_METRICS
     assert payload["branch_names"].tolist() == ["control", "noise_0p1"]
-    assert payload["metrics"].shape == (2, 3, len(experiment.METRICS))
+    assert payload["metrics"].shape == (2, 3, len(experiment.TRAJECTORY_METRICS))
     np.testing.assert_array_equal(payload["hidden_scores"], scores[[0, 2]])
     np.testing.assert_array_equal(payload["snapshots"], snapshots[[0, 2]])
     np.testing.assert_array_equal(payload["divergence_step"], [-1, 15])
     np.testing.assert_array_equal(payload["hidden_variance_ratio"], [0.5, 0.3, 0.2])
     np.testing.assert_array_equal(
-        payload["metrics"][0, 0], [names.index(name) for name in experiment.METRICS]
+        payload["metrics"][0, 0], [names.index(name) for name in experiment.TRAJECTORY_METRICS]
     )
     assert "rgba_scores" not in payload and "channel_metrics" not in payload
     assert "hidden_reference_scores" not in payload and "in_reference" not in payload
@@ -832,7 +805,7 @@ def test_legacy_metric_columns_are_read_by_name_and_never_overwritten(tmp_path):
 
 
 def test_paired_statistics_use_only_matching_eligible_seeds_and_count_failures():
-    cfg = replace(experiment.Settings(), perturb_step=30, reference_start=8, horizon=270)
+    cfg = replace(experiment.PairedRunSettings(), perturb_step=30, reference_start=8, horizon=270)
     payload, metadata = synthetic_recovery_payload(cfg)
     base = experiment.recovery_rows(payload, metadata, cfg)[2]
     rows = []
@@ -847,7 +820,7 @@ def test_paired_statistics_use_only_matching_eligible_seeds_and_count_failures()
                     "in_target_before_pulse": not (system == "growing_restore" and replicate == 2),
                 }
             )
-    summaries, comparisons = experiment.aggregate(rows, 100, 8)
+    summaries, comparisons = experiment.summarize_recovery(rows, 100, 8)
     comparison = next(
         row for row in comparisons if row["endpoint"] == "morphology_retained_or_recovered"
     )

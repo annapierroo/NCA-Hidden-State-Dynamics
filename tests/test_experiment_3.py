@@ -3,7 +3,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+from scipy.ndimage import binary_dilation
 
+from latent_nca.grafting import EDGE_CONTACT, graft_regions, transplant_plans
 from scripts import experiment_3 as experiment
 
 
@@ -20,10 +22,10 @@ from scripts import experiment_3 as experiment
     ],
 )
 def test_transplant_and_insertion_geometry(morphology, manipulation, wound, donor, shift):
-    cfg = experiment.e2.Settings()
+    cfg = experiment.PairedRunSettings()
     path = Path(__file__).resolve().parents[1] / "data" / f"{morphology}.png"
-    target = experiment.e2.load_distill_target(path, cfg.target_size, cfg.padding)[0].numpy()
-    regions, plans = experiment.geometry(morphology, target, cfg, manipulation)
+    target = experiment.load_distill_target(path, cfg.target_size, cfg.padding)[0].numpy()
+    regions, plans = experiment.plan_grafts(morphology, target, cfg, manipulation)
     plan = plans[wound]
     source = plan["source_yx"]
     destination = plan["destination_yx"]
@@ -32,18 +34,20 @@ def test_transplant_and_insertion_geometry(morphology, manipulation, wound, dono
     assert len(source) == int(plan["footprint"].sum())
     intact = (target[3] > cfg.alpha_threshold) & ~plan["wound"]
     assert not (plan["footprint"] & intact).any()
-    assert (
-        plan["footprint"] & experiment.binary_dilation(intact, structure=experiment.CROSS)
-    ).any()
+    assert (plan["footprint"] & binary_dilation(intact, structure=EDGE_CONTACT)).any()
     if manipulation == "insertion" and morphology == "gecko":
         assert destination[:, 0].min() == source[:, 0].max() + 1
-    condition = next(c for c in experiment.conditions(plans, "growing_restore") if c.wound == wound)
+    condition = next(
+        c for c in experiment.build_conditions(plans, "growing_restore") if c.wound == wound
+    )
     assert condition.reference == "donor"
     mature = torch.arange(16 * target.shape[1] * target.shape[2], dtype=torch.float32).reshape(
         1, 16, *target.shape[1:]
     )
     saved = mature.clone()
-    state, (dest, values), reference = experiment.modified_reference(mature, condition, plans)
+    state, (dest, values), reference = experiment.grafted_state_and_reference(
+        mature, condition, plans
+    )
     assert torch.equal(state[:, :4, ~plan["wound"]], saved[:, :4, ~plan["wound"]])
     assert torch.count_nonzero(state[:, :4, plan["wound"]]) == 0
     assert torch.equal(reference[:, :4], saved[:, :4])
@@ -55,17 +59,15 @@ def test_transplant_and_insertion_geometry(morphology, manipulation, wound, dono
 
 
 def test_planaria_insertion_matches_gecko_shared_edge_contact():
-    cfg = experiment.e2.Settings()
+    cfg = experiment.PairedRunSettings()
     contacts = {}
     for morphology in ("gecko", "planaria"):
         path = Path(__file__).resolve().parents[1] / "data" / f"{morphology}.png"
-        target = experiment.e2.load_distill_target(path, cfg.target_size, cfg.padding)[0].numpy()
-        _, plans = experiment.geometry(morphology, target, cfg, "insertion")
+        target = experiment.load_distill_target(path, cfg.target_size, cfg.padding)[0].numpy()
+        _, plans = experiment.plan_grafts(morphology, target, cfg, "insertion")
         plan = next(iter(plans.values()))
         foreground = target[3] > cfg.alpha_threshold
-        contact = plan["footprint"] & experiment.binary_dilation(
-            foreground, structure=experiment.CROSS
-        )
+        contact = plan["footprint"] & binary_dilation(foreground, structure=EDGE_CONTACT)
         np.testing.assert_array_equal(plan["contact_yx"], np.argwhere(contact))
         assert not (plan["footprint"] & foreground).any()
         contacts[morphology] = len(plan["contact_yx"])
@@ -80,7 +82,7 @@ def test_insertion_local_reference_after_freeze_is_not_original_background():
     mature = torch.full((1, 16, 4, 5), 2.0)
     destination = torch.tensor([[1, 2]])
     values = torch.full((12, 1), 9.0)
-    cfg = experiment.e2.Settings()
+    cfg = experiment.PairedRunSettings()
     reference = mature.clone()
     reference[0, 4:, 1, 2:3] = values
     state = mature.clone()
@@ -109,7 +111,7 @@ def small_case():
     regions["head"][1:3, 1:4] = True
     regions["body"][3:6, 3:6] = True
     regions["tail"][6, 5] = True
-    plans = experiment.transplant_plans("planaria", regions)
+    plans = transplant_plans("planaria", regions)
     target = torch.zeros(1, 4, 9, 9)
     target[:, 3, np.logical_or.reduce(list(regions.values()))] = 1
     mature = torch.zeros(1, 16, 9, 9)
@@ -123,7 +125,7 @@ def small_case():
     return plans, target, mature, regime
 
 
-@pytest.mark.parametrize("system", experiment.e2.SYSTEMS)
+@pytest.mark.parametrize("system", experiment.SYSTEMS)
 def test_simulation_switches_only_the_graft_reference_after_freeze(monkeypatch, system):
     class AddSmall:
         def __call__(self, state, update_probability):
@@ -142,12 +144,14 @@ def test_simulation_switches_only_the_graft_reference_after_freeze(monkeypatch, 
 
     monkeypatch.setattr(experiment, "advance", tracked)
     result = experiment.simulate(
-        AddSmall(), target, mature, system, plans, experiment.e2.Settings(), regime, 0, 4, 3
+        AddSmall(), target, mature, system, plans, experiment.PairedRunSettings(), regime, 0, 4, 3
     )
-    specs = experiment.conditions(plans, system)
+    specs = experiment.build_conditions(plans, system)
     assert len(calls) == 2 * len(specs)
     for index, condition in enumerate(specs):
-        initial, _, donor_reference = experiment.modified_reference(mature, condition, plans)
+        initial, _, donor_reference = experiment.grafted_state_and_reference(
+            mature, condition, plans
+        )
         for step, reference, local_beta in calls[2 * index : 2 * index + 2]:
             expected = donor_reference if condition.reference == "donor" and step == 4 else mature
             assert torch.equal(reference, expected)
@@ -162,7 +166,7 @@ def test_rigid_transplant_copies_exact_vectors_and_extends_beyond_wound():
     mature = torch.arange(16 * 9 * 9, dtype=torch.float32).reshape(1, 16, 9, 9)
     original = mature.clone()
     condition = experiment.Condition("transplant", "Tail <- head", "tail", "head")
-    state, (destination, values) = experiment.prepare_state(mature, condition, plans)
+    state, (destination, values) = experiment.grafted_state(mature, condition, plans)
     plan = plans["tail"]
     source = plan["source_yx"]
     assert len(destination) == int(plan["footprint"].sum()) == len(source)
@@ -176,7 +180,9 @@ def test_rigid_transplant_copies_exact_vectors_and_extends_beyond_wound():
     assert torch.equal(mature, original)
     assert torch.equal(state[:, :4, ~plan["wound"]], original[:, :4, ~plan["wound"]])
     assert torch.count_nonzero(state[:, :4, plan["wound"]]) == 0
-    divided = experiment.primitive_masks(target[0].numpy(), "planaria", experiment.e2.Settings())
+    divided = graft_regions(
+        target[0].numpy(), "planaria", alpha_threshold=0.1, target_size=40, padding=16
+    )
     assert np.array_equal(sum(mask.astype(int) for mask in divided.values()), target[0, 3].numpy())
     assert all(mask.any() for mask in divided.values())
     assert np.argwhere(divided["head"])[:, 0].mean() < np.argwhere(divided["tail"])[:, 0].mean()
@@ -187,12 +193,12 @@ def test_freeze_overrides_restore_for_exactly_300_updates_without_clamping_rgba(
         def __call__(self, state, update_probability):
             return state + 1
 
-    cfg = experiment.e2.Settings()
+    cfg = experiment.PairedRunSettings()
     mature = torch.full((1, 16, 4, 5), 2.0)
     destination = torch.tensor([[1, 2], [2, 2]])
     values = torch.full((12, 2), 9.0)
     frozen = destination, values
-    for system in experiment.e2.SYSTEMS:
+    for system in experiment.SYSTEMS:
         state = mature.clone()
         for step in range(1, 301):
             previous = state.clone()
@@ -224,7 +230,7 @@ def test_conditions_share_the_same_stochastic_update_masks():
     plans, target, mature, regime = small_case()
     model = RandomRule()
     result = experiment.simulate(
-        model, target, mature, "persistent", plans, experiment.e2.Settings(), regime, 0, 5, 3
+        model, target, mature, "persistent", plans, experiment.PairedRunSettings(), regime, 0, 5, 3
     )
     assert np.isfinite(result["metrics"]).all()
     for start in range(5, len(model.masks), 5):
@@ -250,7 +256,7 @@ def test_hidden_nan_is_terminal_even_inside_a_frozen_footprint():
         mature,
         "growing_restore",
         plans,
-        experiment.e2.Settings(),
+        experiment.PairedRunSettings(),
         regime,
         0,
         5,
@@ -266,8 +272,8 @@ def test_donor_reference_changes_only_graft_hidden_and_not_wound_remainder():
     plans, target, mature, _ = small_case()
     mature[:, 4:] = torch.arange(12 * 81).reshape(1, 12, 9, 9) / 100
     saved = mature.clone()
-    condition = experiment.conditions(plans, "growing_restore")[2]
-    state, (destination, values), reference = experiment.modified_reference(
+    condition = experiment.build_conditions(plans, "growing_restore")[2]
+    state, (destination, values), reference = experiment.grafted_state_and_reference(
         mature, condition, plans
     )
     footprint = plans[condition.wound]["footprint"]
@@ -276,7 +282,7 @@ def test_donor_reference_changes_only_graft_hidden_and_not_wound_remainder():
     assert torch.equal(reference[0, 4:, destination[:, 0], destination[:, 1]], values)
     assert torch.equal(mature, saved)
     assert torch.count_nonzero(state[:, :4, plans[condition.wound]["wound"]]) == 0
-    desired = experiment.modified_target(target[0].numpy(), condition, plans)
+    desired = experiment.composite_target(target[0].numpy(), condition, plans)
     assert np.array_equal(
         desired[:, destination[:, 0], destination[:, 1]],
         target[0].numpy()[
@@ -297,13 +303,13 @@ def test_persistent_release_and_local_restore_are_paired_through_freeze():
 
     plans, target, mature, regime = small_case()
     mature[:, 4:] = torch.arange(12 * 81).reshape(1, 12, 9, 9) / 100
-    specs = experiment.conditions(plans, "persistent")
+    specs = experiment.build_conditions(plans, "persistent")
     assert len(specs) == 5
-    assert len(experiment.conditions(plans, "growing_restore")) == 3
+    assert len(experiment.build_conditions(plans, "growing_restore")) == 3
     assert not any(c.name.startswith("erase_") for c in specs)
     model = RandomRule()
     result = experiment.simulate(
-        model, target, mature, "persistent", plans, experiment.e2.Settings(), regime, 0, 5, 3
+        model, target, mature, "persistent", plans, experiment.PairedRunSettings(), regime, 0, 5, 3
     )
     for index in (1, 3):
         assert np.array_equal(result["metrics"][index, :4], result["metrics"][index + 1, :4])
@@ -327,16 +333,16 @@ def test_unified_plots_and_csv_use_system_specific_conditions(tmp_path, extended
             return state + 0.001
 
     plans, target, mature, regime = small_case()
-    cfg = experiment.e2.Settings()
+    cfg = experiment.PairedRunSettings()
     manifest = {
         "protocol": experiment.PROTOCOL,
         "signature": "test",
         "freeze_steps": 3,
         "model": {"recovery_patience": 2},
-        "systems": list(experiment.e2.SYSTEMS),
+        "systems": list(experiment.SYSTEMS),
         "conditions": {
-            system: [vars(c) for c in experiment.conditions(plans, system)]
-            for system in experiment.e2.SYSTEMS
+            system: [vars(c) for c in experiment.build_conditions(plans, system)]
+            for system in experiment.SYSTEMS
         },
     }
     if extended:
@@ -346,7 +352,7 @@ def test_unified_plots_and_csv_use_system_specific_conditions(tmp_path, extended
             "persistent": {"conditions": persistent_conditions, "signature": "persistent-test"}
         }
     (tmp_path / "manifest.json").write_text(json.dumps(manifest))
-    for system in experiment.e2.SYSTEMS:
+    for system in experiment.SYSTEMS:
         folder = tmp_path / system
         folder.mkdir()
         payload = experiment.simulate(
@@ -377,8 +383,8 @@ def test_add_persistent_preserves_original_signature_and_growing_archive(tmp_pat
 
     plans, _, _, _ = small_case()
     all_conditions = {
-        system: [vars(c) for c in experiment.conditions(plans, system)]
-        for system in experiment.e2.SYSTEMS
+        system: [vars(c) for c in experiment.build_conditions(plans, system)]
+        for system in experiment.SYSTEMS
     }
     original_spec = {
         "protocol": experiment.PROTOCOL,
@@ -420,11 +426,11 @@ def test_add_persistent_preserves_original_signature_and_growing_archive(tmp_pat
 
 @pytest.mark.parametrize("morphology,donor", [("gecko", "tail"), ("planaria", "head")])
 def test_persistent_insertion_freezes_then_releases_without_restoration(morphology, donor):
-    cfg = experiment.e2.Settings()
+    cfg = experiment.PairedRunSettings()
     path = Path(__file__).resolve().parents[1] / "data" / f"{morphology}.png"
-    target = experiment.e2.load_distill_target(path, cfg.target_size, cfg.padding)
-    _, plans = experiment.geometry(morphology, target[0].numpy(), cfg, "insertion")
-    condition = experiment.conditions(plans, "persistent")[1]
+    target = experiment.load_distill_target(path, cfg.target_size, cfg.padding)
+    _, plans = experiment.plan_grafts(morphology, target[0].numpy(), cfg, "insertion")
+    condition = experiment.build_conditions(plans, "persistent")[1]
     assert condition.reference == "original"
     mature = torch.zeros(1, 16, *target.shape[-2:])
     mature[:, :4] = target
@@ -432,7 +438,7 @@ def test_persistent_insertion_freezes_then_releases_without_restoration(morpholo
         torch.arange(12 * target.shape[-2] * target.shape[-1]).reshape(1, 12, *target.shape[-2:])
         / 100
     )
-    state, frozen = experiment.prepare_state(mature, condition, plans)
+    state, frozen = experiment.grafted_state(mature, condition, plans)
 
     class AddOne:
         def __call__(self, state, update_probability):
@@ -463,7 +469,10 @@ def test_final_snapshots_use_all_saved_replicas_without_replay(
     import json
     from types import SimpleNamespace
 
-    specs = [experiment.Condition("control", "Control"), experiment.Condition("insert_head", "Head")]
+    specs = [
+        experiment.Condition("control", "Control"),
+        experiment.Condition("insert_head", "Head"),
+    ]
     folder = tmp_path / "planaria"
     source = folder / "persistent"
     source.mkdir(parents=True)
@@ -500,9 +509,9 @@ def test_final_snapshots_use_all_saved_replicas_without_replay(
     )
     monkeypatch.setattr(experiment, "advance", lambda *a, **k: pytest.fail("Unexpected replay"))
     captured = []
-    save = experiment.e2.finish_figure
+    save = experiment.save_figure
 
-    def inspect(plt, figure, path):
+    def inspect(figure, path):
         assert [axis.get_title() for axis in figure.axes[:3]] == [
             "Replica 001",
             "Replica 003",
@@ -515,9 +524,9 @@ def test_final_snapshots_use_all_saved_replicas_without_replay(
         if "insert_head" in path.name:
             assert not figure.axes[1].images
         captured.append(path)
-        save(plt, figure, path)
+        save(figure, path)
 
-    monkeypatch.setattr(experiment.e2, "finish_figure", inspect)
+    monkeypatch.setattr(experiment, "save_figure", inspect)
     args = SimpleNamespace(output_root=tmp_path, morphologies=["planaria"], columns=2)
     if not has_final_snapshot:
         with pytest.raises(ValueError, match="saved final snapshot at t=9"):
@@ -525,5 +534,8 @@ def test_final_snapshots_use_all_saved_replicas_without_replay(
         assert not captured
         return
     experiment.final_snapshots(args)
-    assert [path.name for path in captured] == ["final_t9__control.png", "final_t9__insert_head.png"]
+    assert [path.name for path in captured] == [
+        "final_t9__control.png",
+        "final_t9__insert_head.png",
+    ]
     assert all(path.is_file() for path in captured)

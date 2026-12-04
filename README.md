@@ -165,14 +165,14 @@ The tests use small synthetic models and do not repeat the published runs:
 
 ```bash
 .venv/bin/python -m pip install -e ".[analysis,dev]"
-.venv/bin/python -m pytest tests/test_experiment_{1,2,3}.py
+.venv/bin/python -m pytest tests
 ```
 
 ## Repository layout
 
 | Path | Content |
 | --- | --- |
-| `src/latent_nca/` | model, rollout and analysis code |
+| `src/latent_nca/` | shared library code (see below) |
 | `scripts/` | experiment runners (`experiment_1/2/3.py`) and the site build scripts |
 | `configs/` | experiment configurations |
 | `data/` | RGBA target images |
@@ -181,3 +181,16 @@ The tests use small synthetic models and do not repeat the published runs:
 | `docs/` | interactive page (GitHub Pages) |
 | `tests/` | unit tests on small synthetic models |
 | `vendor/` | upstream Growing NCA implementation (git submodule) |
+
+The experiment scripts contain the protocol of each experiment; the code they share lives in
+`src/latent_nca/`:
+
+| Module | Content |
+| --- | --- |
+| `models/`, `training/` | Growing NCA model, checkpoints and the Growing/Persistent training loops |
+| `data/` | target images, device selection and control of the random streams |
+| `evaluation/` | morphology metrics, the calibrated target regime, channel distances, event times |
+| `paired_systems.py` | Persistent vs. restored Growing NCA: settings, calibration, development to target |
+| `anatomy.py` | anatomical regions of the targets and the localized erasures of Experiment 2 |
+| `grafting.py` | transplant and insertion geometry of Experiment 3 |
+| `plotting.py`, `artifacts.py` | figure helpers; atomic JSON/NPZ writers and file hashes |

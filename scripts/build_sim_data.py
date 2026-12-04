@@ -1,36 +1,34 @@
-#!/usr/bin/env python3
 """Export what the in-browser NCA player needs from the thesis repository.
 
 * weights of the trained checkpoints (read without PyTorch) -> docs/models/*.json (base64 float32)
 * target silhouettes (72 x 72)                               -> docs/data/sim.json
 * anatomical erasure masks (Experiment 2) and graft plans (Experiment 3), computed with
-  the repository's own geometry code, extracted from scripts/experiment_{2,3}.py
+  latent_nca.anatomy and latent_nca.grafting, which do not require PyTorch
 
 Usage:  python3 scripts/build_sim_data.py --repo . --out docs
 """
+
 from __future__ import annotations
 
 import argparse
-import ast
 import base64
-import heapq
 import json
 import pickle
+import sys
 import zipfile
-from dataclasses import dataclass
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
-from PIL import Image, ImageDraw
-from scipy.ndimage import binary_dilation, label
-from scipy.sparse import csr_matrix
-from scipy.sparse.csgraph import dijkstra
+from PIL import Image
 
 GRID = 72
-MODELS = [
-    ("growing", m) for m in ("gecko", "butterfly", "planaria", "spider")
-] + [("persistent", m) for m in ("gecko", "butterfly", "planaria")]
+# NCA grid of the experiments: 40 px targets with 16 px of padding, alive above alpha 0.1.
+TARGET_SIZE = 40
+PADDING = 16
+ALPHA_THRESHOLD = 0.1
+MODELS = [("growing", m) for m in ("gecko", "butterfly", "planaria", "spider")] + [
+    ("persistent", m) for m in ("gecko", "butterfly", "planaria")
+]
 
 
 # ---------------------------------------------------------------- checkpoints
@@ -89,14 +87,20 @@ def export_weights(repo: Path, out: Path) -> dict:
         blob = np.concatenate([w1.ravel(), b1, w2.ravel(), b2]).astype("<f4")
         name = f"{system}_{morphology}.json"  # base64 float32: a text format any static host serves
         (out / "models" / name).write_text(
-            json.dumps({"format": "float32-le", "count": int(blob.size), "b64": base64.b64encode(blob.tobytes()).decode()})
+            json.dumps(
+                {
+                    "format": "float32-le",
+                    "count": int(blob.size),
+                    "b64": base64.b64encode(blob.tobytes()).decode(),
+                }
+            )
         )
         manifest[f"{system}/{morphology}"] = f"models/{name}"
     return manifest
 
 
 # ---------------------------------------------------------------- targets
-def load_target(repo: Path, morphology: str, size=40, padding=16) -> np.ndarray:
+def load_target(repo: Path, morphology: str, size=TARGET_SIZE, padding=PADDING) -> np.ndarray:
     image = Image.open(repo / "data" / f"{morphology}.png").convert("RGBA")
     image.thumbnail((size, size), Image.Resampling.LANCZOS)
     values = np.asarray(image).astype(np.float32) / 255.0
@@ -105,48 +109,6 @@ def load_target(repo: Path, morphology: str, size=40, padding=16) -> np.ndarray:
     target = np.zeros((height + 2 * padding, width + 2 * padding, 4), dtype=np.float32)
     target[padding : padding + height, padding : padding + width] = values
     return target.transpose(2, 0, 1)  # [4, H, W]
-
-
-# ---------------------------------------------------------------- repo geometry code
-def _extract(path: Path, names: set[str], namespace: dict) -> None:
-    tree = ast.parse(path.read_text())
-    keep = []
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in names:
-            keep.append(node)
-        elif isinstance(node, ast.Assign):
-            targets = [t.id for t in node.targets if isinstance(t, ast.Name)]
-            if set(targets) & names:
-                keep.append(node)
-    exec(compile(ast.Module(body=keep, type_ignores=[]), str(path), "exec"), namespace)
-
-
-def load_geometry(repo: Path):
-    base = {
-        "np": np, "heapq": heapq, "Image": Image, "ImageDraw": ImageDraw,
-        "label": label, "binary_dilation": binary_dilation, "csr_matrix": csr_matrix,
-        "dijkstra": dijkstra, "dataclass": dataclass, "__builtins__": __builtins__,
-        "annotations": None,
-    }
-    e2 = dict(base)
-    _extract(
-        repo / "scripts" / "experiment_2.py",
-        {"PRIMITIVE_REGIONS", "PRIMITIVE_SOURCE_SIZE", "Settings", "localized_patch",
-         "primitive_erasure_plan"},
-        e2,
-    )
-    e3 = dict(base)
-    e3["e2"] = SimpleNamespace(
-        PRIMITIVE_REGIONS=e2["PRIMITIVE_REGIONS"], PRIMITIVE_SOURCE_SIZE=e2["PRIMITIVE_SOURCE_SIZE"]
-    )
-    _extract(
-        repo / "scripts" / "experiment_3.py",
-        {"CROSS", "INSERTION_CONTACT_PIXELS", "TRANSPLANTS", "primitive_masks",
-         "attachment_anchor", "translated_candidates", "graft_plan", "transplant_plans",
-         "tail_endpoint", "insertion_plan", "geometry"},
-        e3,
-    )
-    return e2, e3
 
 
 def yx(mask_or_points) -> list[list[int]]:
@@ -168,16 +130,19 @@ def main() -> None:
     repo, out = Path(args.repo), Path(args.out)
     (out / "data").mkdir(parents=True, exist_ok=True)
 
+    sys.path.insert(0, str(repo.resolve() / "src"))
+    from latent_nca.anatomy import erasure_plan
+    from latent_nca.grafting import graft_geometry
+
+    grid = {"alpha_threshold": ALPHA_THRESHOLD, "target_size": TARGET_SIZE, "padding": PADDING}
     models = export_weights(repo, out)
-    e2, e3 = load_geometry(repo)
-    cfg = e2["Settings"]()
 
     sim = {"grid": GRID, "models": models, "targets": {}, "exp2": {}, "exp3": {}}
     for morphology in ("gecko", "butterfly", "planaria", "spider"):
         target = load_target(repo, morphology)
-        sim["targets"][morphology] = {"alpha": bits(target[3] > cfg.alpha_threshold)}
+        sim["targets"][morphology] = {"alpha": bits(target[3] > ALPHA_THRESHOLD)}
         if morphology in ("gecko", "butterfly"):
-            plan = e2["primitive_erasure_plan"](target, morphology, cfg)
+            plan = erasure_plan(target, morphology, **grid)
             sim["exp2"][morphology] = {
                 name.removeprefix("erase_"): {
                     "pixels": yx(details["mask"]),
@@ -189,7 +154,7 @@ def main() -> None:
         sim["exp3"][manipulation] = {}
         for morphology in ("gecko", "planaria"):
             target = load_target(repo, morphology)
-            regions, plans = e3["geometry"](morphology, target, cfg, manipulation)
+            regions, plans = graft_geometry(morphology, target, manipulation, **grid)
             sim["exp3"][manipulation][morphology] = {
                 "regions": {k: yx(v) for k, v in regions.items()},
                 "plans": {

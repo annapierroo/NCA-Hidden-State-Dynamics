@@ -1,3 +1,16 @@
+"""Agreement between an NCA state and its target morphology.
+
+Two implementations of the same definitions are provided:
+
+* ``MorphologyEvaluator`` works on tensors on the simulation device (Experiment 1) and adds
+  hidden-state distances to a reference state.
+* ``regime_metrics`` and ``control_metrics`` work on float64 NumPy arrays after transfer to the
+  CPU (Experiments 2 and 3).
+
+Each experiment keeps the implementation its published results were computed with: the two agree
+in definition but not bit for bit.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -6,48 +19,66 @@ from dataclasses import asdict, dataclass
 import numpy as np
 import torch
 
+from ._precision import cpu_float64, needs_float64_reductions
+
 MEASUREMENT_REVISION = "cpu-float64-after-transfer-v1"
 
-MORPHOLOGY_METRIC_NAMES = (
-    "target_mse",
-    "alpha_iou",
-    "area_ratio",
-    "target_region_mse",
-)
-
+# Metrics that define the target regime, in the order used by every metric array.
+REGIME_METRIC_NAMES = ("target_mse", "alpha_iou", "area_ratio")
+MORPHOLOGY_METRIC_NAMES = (*REGIME_METRIC_NAMES, "target_region_mse")
+# Values returned by MorphologyEvaluator.evaluate.
 METRIC_NAMES = MORPHOLOGY_METRIC_NAMES + (
     "hidden_relative_l2",
     "hidden_reference_relative_l2",
     "hidden_rms_delta",
     "hidden_step_rms",
 )
-
-CHANNEL_METRIC_NAMES = (
-    "relative_l2",
-    "rms_delta",
-    "step_rms",
-)
-HIDDEN_CHANNEL_METRIC_NAMES = CHANNEL_METRIC_NAMES
-VISIBLE_CHANNEL_METRIC_NAMES = CHANNEL_METRIC_NAMES
+CONTROL_METRIC_NAMES = ("rgba_control_mse", "alpha_control_iou")
 
 
-def _needs_float64_reductions(*tensors: torch.Tensor | None) -> bool:
-    for tensor in tensors:
-        if tensor is None or tensor.dtype == torch.float64:
-            continue
-        limit = np.sqrt(torch.finfo(tensor.dtype).max / (4 * max(tensor.numel(), 1)))
-        if float(tensor.detach().abs().max().cpu()) > limit:
-            return True
-    return False
+def state_to_float64(state: torch.Tensor) -> np.ndarray:
+    """First state of a batch as a float64 array of shape [C, H, W]."""
+    return state[0].detach().cpu().numpy().astype(np.float64)
 
 
-def _cpu_double(tensor: torch.Tensor | None) -> torch.Tensor | None:
-    # MPS must transfer in its native dtype before converting on the CPU.
-    return None if tensor is None else tensor.detach().cpu().double()
+def regime_metrics(state: np.ndarray, target: np.ndarray, alpha_threshold: float) -> np.ndarray:
+    """RGBA MSE over the full grid, alpha-mask IoU and alive-area ratio against the target."""
+    mask = target[3] > alpha_threshold
+    alive = state[3] > alpha_threshold
+    error = np.square(state[:4] - target[:4])
+    return np.asarray(
+        [
+            error.mean(),
+            (alive & mask).sum() / max(int((alive | mask).sum()), 1),
+            alive.sum() / max(int(mask.sum()), 1),
+        ],
+        dtype=np.float64,
+    )
+
+
+def control_metrics(
+    state: np.ndarray, control: np.ndarray | None, alpha_threshold: float
+) -> np.ndarray:
+    """RGBA MSE and alpha-mask IoU against the paired control at the same step.
+
+    Two empty masks count as identical (IoU 1); a missing control gives NaN.
+    """
+    if control is None:
+        return np.full(len(CONTROL_METRIC_NAMES), np.nan)
+    current_mask, control_mask = state[3] > alpha_threshold, control[3] > alpha_threshold
+    union = int((current_mask | control_mask).sum())
+    return np.asarray(
+        [
+            np.mean((state[:4].astype(np.float64) - control[:4]) ** 2),
+            (current_mask & control_mask).sum() / union if union else 1.0,
+        ]
+    )
 
 
 @dataclass(frozen=True)
 class TargetRegime:
+    """Acceptance region for a mature morphology, calibrated on unperturbed development."""
+
     target_mse_max: float
     alpha_iou_min: float
     area_ratio_min: float
@@ -60,9 +91,10 @@ class TargetRegime:
         records: Mapping[str, np.ndarray],
         acceptance_quantile: float,
     ) -> TargetRegime:
+        """Empirical quantiles of calibration records; these are not accuracy guarantees."""
         if not 0.5 < acceptance_quantile < 1.0:
             raise ValueError("acceptance_quantile must be in (0.5, 1)")
-        for name in ("target_mse", "alpha_iou", "area_ratio"):
+        for name in REGIME_METRIC_NAMES:
             if not np.asarray(records[name]).size or not np.isfinite(records[name]).all():
                 raise ValueError(f"calibration contains empty or non-finite {name} measurements")
         lower_quantile = 1.0 - acceptance_quantile
@@ -85,14 +117,30 @@ class TargetRegime:
         return asdict(self)
 
 
-@dataclass(frozen=True)
-class SurvivalOutcome:
-    survival_time: int
-    event_observed: bool
-    first_failure_step: int | None
+def in_target_regime(values: np.ndarray, regime: Mapping[str, float]) -> np.ndarray:
+    """Element-wise regime membership for arrays whose last axis starts with the regime metrics.
+
+    ``regime`` holds the four thresholds of ``TargetRegime``; non-finite values are outside.
+    """
+    mse, iou, area = (values[..., index] for index in range(len(REGIME_METRIC_NAMES)))
+    return (
+        np.isfinite(mse)
+        & np.isfinite(iou)
+        & np.isfinite(area)
+        & (mse <= regime["target_mse_max"])
+        & (iou >= regime["alpha_iou_min"])
+        & (area >= regime["area_ratio_min"])
+        & (area <= regime["area_ratio_max"])
+    )
 
 
 class MorphologyEvaluator:
+    """Target agreement plus hidden-state distances to the mature and the restoration reference.
+
+    Reductions run in the state's dtype on its device and switch to CPU float64 whenever a
+    float32 square or sum could overflow.
+    """
+
     def __init__(
         self,
         target: torch.Tensor,
@@ -114,7 +162,7 @@ class MorphologyEvaluator:
         self.hidden_reference_norm = None
         if self.hidden_reference_state is not None:
             self.hidden_reference_norm = self.hidden_reference_state[:, 4:].norm().clamp_min(1e-8)
-        self._large_reference = _needs_float64_reductions(
+        self._large_reference = needs_float64_reductions(
             self.target, mature_state, self.hidden_reference_state
         )
         self._double_evaluator = None
@@ -127,15 +175,15 @@ class MorphologyEvaluator:
     ) -> dict[str, float]:
         if not bool(torch.isfinite(state).all()):
             return dict.fromkeys(METRIC_NAMES, float("nan"))
-        if self._large_reference or _needs_float64_reductions(state, previous_state):
+        if self._large_reference or needs_float64_reductions(state, previous_state):
             if self._double_evaluator is None:
                 self._double_evaluator = MorphologyEvaluator(
-                    _cpu_double(self.target),
+                    cpu_float64(self.target),
                     self.alpha_threshold,
-                    _cpu_double(self.mature_state),
-                    _cpu_double(self.hidden_reference_state),
+                    cpu_float64(self.mature_state),
+                    cpu_float64(self.hidden_reference_state),
                 )
-            return self._double_evaluator.evaluate(_cpu_double(state), _cpu_double(previous_state))
+            return self._double_evaluator.evaluate(cpu_float64(state), cpu_float64(previous_state))
         visible = state[:, :4]
         state_mask = visible[:, 3:4] > self.alpha_threshold
         intersection = (state_mask & self.target_mask).sum().float()
@@ -177,86 +225,3 @@ class MorphologyEvaluator:
             step_delta = state[:, 4:] - previous_state[:, 4:]
             result["hidden_step_rms"] = float(step_delta.square().mean().sqrt().cpu())
         return result
-
-
-def _per_channel_metrics(
-    current: torch.Tensor,
-    mature: torch.Tensor,
-    previous: torch.Tensor | None,
-) -> dict[str, torch.Tensor]:
-    if _needs_float64_reductions(current, mature, previous):
-        current, mature, previous = _cpu_double(current), _cpu_double(mature), _cpu_double(previous)
-    delta = current - mature
-    delta_norm = delta.flatten(start_dim=2).norm(dim=2)
-    reference_norm = mature.flatten(start_dim=2).norm(dim=2).clamp_min(1e-8)
-    rms_delta = delta.square().mean(dim=(0, 2, 3)).sqrt()
-    step_rms = torch.zeros_like(rms_delta)
-    if previous is not None:
-        step_delta = current - previous
-        step_rms = step_delta.square().mean(dim=(0, 2, 3)).sqrt()
-    return {
-        "relative_l2": (delta_norm / reference_norm).mean(dim=0),
-        "rms_delta": rms_delta,
-        "step_rms": step_rms,
-    }
-
-
-@torch.no_grad()
-def hidden_channel_metrics(
-    state: torch.Tensor,
-    mature_state: torch.Tensor,
-    previous_state: torch.Tensor | None = None,
-) -> dict[str, torch.Tensor]:
-    """Measure each hidden channel against H* and against the preceding state."""
-    previous = None if previous_state is None else previous_state[:, 4:]
-    return _per_channel_metrics(state[:, 4:], mature_state[:, 4:], previous)
-
-
-@torch.no_grad()
-def visible_channel_metrics(
-    state: torch.Tensor,
-    mature_state: torch.Tensor,
-    previous_state: torch.Tensor | None = None,
-) -> dict[str, torch.Tensor]:
-    """Measure R, G, B, and alpha against H* and against the preceding state."""
-    previous = None if previous_state is None else previous_state[:, :4]
-    return _per_channel_metrics(state[:, :4], mature_state[:, :4], previous)
-
-
-def first_sustained_true(flags: list[bool] | np.ndarray, patience: int) -> int | None:
-    run = 0
-    for index, value in enumerate(flags):
-        run = run + 1 if bool(value) else 0
-        if run >= patience:
-            return index
-    return None
-
-
-def survival_outcome(
-    in_regime: list[bool] | np.ndarray,
-    patience: int,
-    terminal_failure_step: int | None = None,
-) -> SurvivalOutcome:
-    flags = np.asarray(in_regime, dtype=bool)
-    if flags.ndim != 1 or flags.size == 0:
-        raise ValueError("in_regime must be a non-empty 1D sequence")
-    if patience <= 0:
-        raise ValueError("patience must be positive")
-    if terminal_failure_step is not None and not 0 <= terminal_failure_step < flags.size:
-        raise ValueError("terminal_failure_step must index in_regime")
-
-    sustained_failure: int | None = None
-    run = 0
-    for index in range(1, flags.size):
-        run = run + 1 if not flags[index] else 0
-        if run >= patience:
-            sustained_failure = index - patience + 1
-            break
-
-    observed_failures = [
-        step for step in (sustained_failure, terminal_failure_step) if step is not None
-    ]
-    if observed_failures:
-        first_failure = min(observed_failures)
-        return SurvivalOutcome(first_failure, True, first_failure)
-    return SurvivalOutcome(flags.size - 1, False, None)

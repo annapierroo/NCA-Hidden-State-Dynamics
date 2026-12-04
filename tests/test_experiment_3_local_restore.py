@@ -24,8 +24,10 @@ def test_local_restore_only_changes_graft_hidden_after_freeze():
 @pytest.mark.parametrize("wound", ["insertion_tail", "head"])
 def test_local_restore_adds_condition_without_replacing_original(wound):
     plans = {wound: {"donor": "tail"}}
-    original = e3.conditions(plans, "persistent", 0.0)
-    extended = e3.conditions(plans, "persistent", 0.1)
+    original = e3.build_conditions(plans, "persistent", 0.0)
+    extended = e3.build_conditions(plans, "persistent", 0.1)
     assert extended[:2] == original
     assert extended[2].reference == "donor_local"
-    assert e3.conditions(plans, "growing_restore", 0.1) == e3.conditions(plans, "growing_restore")
+    assert e3.build_conditions(plans, "growing_restore", 0.1) == e3.build_conditions(
+        plans, "growing_restore"
+    )

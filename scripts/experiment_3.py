@@ -12,25 +12,34 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from PIL import Image, ImageDraw
-from scipy.ndimage import binary_dilation, label
-from scipy.sparse import csr_matrix
-from scipy.sparse.csgraph import dijkstra
 from threadpoolctl import threadpool_limits
 
-from scripts import experiment_2 as e2
+from latent_nca.artifacts import file_sha256, save_json, save_npz, write_csv
+from latent_nca.data.device import get_device, seed_everything
+from latent_nca.data.images import load_distill_target
+from latent_nca.evaluation import (
+    REGIME_METRIC_NAMES,
+    first_sustained_step,
+    in_target_regime,
+    regime_metrics,
+)
+from latent_nca.grafting import MANIPULATIONS, graft_geometry
+from latent_nca.models import load_growing_checkpoint
+from latent_nca.paired_systems import (
+    SYSTEMS,
+    PairedRunSettings,
+    calibrate_target_regime,
+    checkpoint_path,
+    develop_to_target,
+    train_missing_checkpoints,
+)
+from latent_nca.plotting import pyplot, rgba_on_white, save_figure, set_mse_log_scale
 
 PROTOCOL = "experiment_3_translation_only_v1"
 MORPHOLOGIES = ("gecko", "planaria")
-CROSS = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], dtype=bool)
-# Shared-edge contact preferred when placing the planaria head, matching the two contact
-# pixels of the gecko tail insertion so that the two grafts start comparably attached.
-INSERTION_CONTACT_PIXELS = 2
-TRANSPLANTS = {
-    "gecko": {"leg": "tail", "head": "leg", "tail": "head"},
-    "planaria": {"head": "tail", "tail": "head"},
-}
-METRICS = (*e2.MORPHOLOGY_METRICS, "target_retention", "ectopic_growth")
+# Per-step metrics stored in each replicate archive.
+TRAJECTORY_METRICS = (*REGIME_METRIC_NAMES, "target_retention", "ectopic_growth")
+# Settings recorded in the manifest; a change makes saved replicas incompatible.
 MODEL_FIELDS = (
     "channels",
     "hidden_size",
@@ -48,6 +57,19 @@ MODEL_FIELDS = (
     "acceptance_quantile",
     "seed",
 )
+CONTINUATION_SEED_OFFSET = 1_000_000
+
+
+def plan_grafts(morphology: str, target: np.ndarray, cfg: PairedRunSettings, manipulation: str):
+    """Anatomical regions and graft plans on the NCA grid of ``cfg``."""
+    return graft_geometry(
+        morphology,
+        target,
+        manipulation,
+        alpha_threshold=cfg.alpha_threshold,
+        target_size=cfg.target_size,
+        padding=cfg.padding,
+    )
 
 
 @dataclass(frozen=True)
@@ -59,109 +81,12 @@ class Condition:
     reference: str = "original"
 
 
-def primitive_masks(target, morphology, cfg):
-    foreground = target[3] > cfg.alpha_threshold
-    if not foreground.any():
-        raise ValueError("The target foreground is empty")
-    if morphology == "planaria":
-        points = np.argwhere(foreground)
-        _, _, directions = np.linalg.svd(points - points.mean(axis=0), full_matrices=False)
-        axis = directions[0]
-        # SVD leaves the axis sign arbitrary. Rows grow downwards and data/planaria.png has
-        # its head above its tail, so a positive row component orders head, body, tail.
-        axis *= 1 if axis[0] > 0 else -1
-        position = points @ axis
-        cuts = position.min() + np.ptp(position) * np.array([1 / 3, 2 / 3])
-        sections = np.searchsorted(cuts, position, side="right")
-        regions = {}
-        for index, name in enumerate(("head", "body", "tail")):
-            region = np.zeros_like(foreground)
-            region[tuple(points[sections == index].T)] = True
-            regions[name] = region
-    else:
-        regions = {}
-        scale = cfg.target_size / e2.PRIMITIVE_SOURCE_SIZE[morphology]
-        for name in TRANSPLANTS[morphology]:
-            polygon, center = e2.PRIMITIVE_REGIONS[morphology][name]
-            image = Image.new("1", (foreground.shape[1], foreground.shape[0]))
-            ImageDraw.Draw(image).polygon(
-                [(x * scale + cfg.padding, y * scale + cfg.padding) for x, y in polygon], fill=1
-            )
-            region = np.asarray(image, dtype=bool) & foreground
-            points = np.argwhere(region)
-            if not len(points):
-                raise ValueError(f"Empty anatomical region: {morphology}/{name}")
-            center_yx = np.array([center[1], center[0]]) * scale + cfg.padding
-            anchor = points[np.argmin(np.sum((points - center_yx) ** 2, axis=1))]
-            components, _ = label(region, structure=np.ones((3, 3)))
-            regions[name] = components == components[tuple(anchor)]
-        regions["body"] = foreground & ~np.logical_or.reduce(list(regions.values()))
-    if any(not mask.any() for mask in regions.values()):
-        raise ValueError("An anatomical region is empty at this target resolution")
-    return regions
+def build_conditions(plans, system="persistent", persistent_local_beta=0.1):
+    """Control plus one condition per graft; Persistent adds a local-restore variant if enabled.
 
-
-def attachment_anchor(mask, body):
-    contact = mask & binary_dilation(body, structure=np.ones((3, 3)))
-    if not contact.any():
-        raise ValueError("A primitive does not contact the body; inspect the anatomical masks")
-    return np.argwhere(contact).mean(axis=0)
-
-
-def translated_candidates(source, shape):
-    """Yield every in-bounds integer shift (upper bounds are exclusive)."""
-    lower = -source.min(axis=0)
-    upper = np.asarray(shape) - source.max(axis=0)
-    for dy in range(int(lower[0]), int(upper[0])):
-        for dx in range(int(lower[1]), int(upper[1])):
-            shift = np.array([dy, dx])
-            yield shift, source + shift
-
-
-def graft_plan(donor, wound, source, shift, anchor):
-    destination = source + shift
-    footprint = np.zeros_like(wound)
-    footprint[tuple(destination.T)] = True
-    return {
-        "donor": donor,
-        "wound": wound,
-        "source_yx": source,
-        "destination_yx": destination,
-        "footprint": footprint,
-        "translation_yx": shift.tolist(),
-        "donor_attachment_yx": (anchor - shift).tolist(),
-        "wound_attachment_yx": anchor.tolist(),
-        "donor_pixels": len(source),
-    }
-
-
-def transplant_plans(morphology, regions):
-    foreground = np.logical_or.reduce(list(regions.values()))
-    plans = {}
-    for wound, donor in TRANSPLANTS[morphology].items():
-        source = np.argwhere(regions[donor])
-        intact = foreground & ~regions[wound]
-        contact = binary_dilation(intact, structure=CROSS)
-        wound_center = np.argwhere(regions[wound]).mean(axis=0)
-        candidates = []
-        for shift, destination in translated_candidates(source, foreground.shape):
-            indices = tuple(destination.T)
-            if intact[indices].any() or not contact[indices].any():
-                continue
-            overlap = int(regions[wound][indices].sum())
-            if overlap:
-                distance = float(np.sum((destination.mean(axis=0) - wound_center) ** 2))
-                candidates.append(((-overlap, distance, -int(contact[indices].sum())), shift))
-        if not candidates:
-            raise ValueError(f"No complete translated donor fits {wound} <- {donor}")
-        _, shift = min(candidates, key=lambda item: item[0])
-        destination = source + shift
-        anchor = destination[contact[tuple(destination.T)]].mean(axis=0)
-        plans[wound] = graft_plan(donor, regions[wound], source, shift, anchor)
-    return plans
-
-
-def conditions(plans, system="persistent", persistent_local_beta=0.1):
+    ``reference`` selects the hidden-state reference after the freeze: the original mature
+    state, the donor values inside the graft (Growing), or local donor restoration (Persistent).
+    """
     result = [Condition("control", "Control")]
     for wound, plan in plans.items():
         donor = plan["donor"]
@@ -192,7 +117,7 @@ def conditions(plans, system="persistent", persistent_local_beta=0.1):
     return tuple(result)
 
 
-def prepare_state(mature, condition, plans):
+def grafted_state(mature, condition, plans):
     """Erase the wound in all channels, then copy only the donor's hidden channels."""
     state = mature.clone()
     if condition.wound is None:
@@ -206,8 +131,9 @@ def prepare_state(mature, condition, plans):
     return state, (destination, values)
 
 
-def modified_reference(mature, condition, plans):
-    state, frozen = prepare_state(mature, condition, plans)
+def grafted_state_and_reference(mature, condition, plans):
+    """Grafted state, frozen graft values, and the mature reference carrying the donor values."""
+    state, frozen = grafted_state(mature, condition, plans)
     reference = mature.clone()
     if frozen is not None:
         destination, values = frozen
@@ -215,7 +141,7 @@ def modified_reference(mature, condition, plans):
     return state, frozen, reference
 
 
-def modified_target(target, condition, plans):
+def composite_target(target, condition, plans):
     """Analytical composite for evaluation only; never pasted into the NCA."""
     result = target.copy()
     if condition.donor is not None:
@@ -254,13 +180,13 @@ def advance(
     return result if bool(torch.isfinite(result).all()) else None
 
 
-def measure(state, target, threshold):
+def measure_state(state, target, threshold):
     """Morphology metrics plus target retention and ectopic growth, over target area."""
     visible = state[0, :4].detach().cpu().numpy().astype(np.float64)
     active, foreground = visible[3] > threshold, target[3] > threshold
     area = int(foreground.sum())
     return np.r_[
-        e2.morphology_metrics(visible, target, threshold),
+        regime_metrics(visible, target, threshold),
         (active & foreground).sum() / area,
         (active & ~foreground).sum() / area,
     ]
@@ -280,7 +206,7 @@ def simulate(
     freeze_steps,
     persistent_local_beta=0.1,
 ):
-    specs = conditions(plans, system, persistent_local_beta)
+    specs = build_conditions(plans, system, persistent_local_beta)
     snapshot_steps = np.array(
         sorted(
             {0, horizon, freeze_steps, min(freeze_steps + 1, horizon)}
@@ -291,7 +217,7 @@ def simulate(
     snapshots = np.full(
         (len(specs), len(snapshot_steps), 4, *mature.shape[-2:]), np.nan, np.float32
     )
-    metrics = np.full((len(specs), horizon + 1, len(METRICS)), np.nan)
+    metrics = np.full((len(specs), horizon + 1, len(TRAJECTORY_METRICS)), np.nan)
     modified_metrics = np.full_like(metrics, np.nan)
     modified_targets = []
     in_target = np.zeros((len(specs), horizon + 1), dtype=bool)
@@ -299,9 +225,9 @@ def simulate(
     snapshot_indices = {int(step): index for index, step in enumerate(snapshot_steps)}
     target_array = target[0].detach().cpu().numpy().astype(np.float64)
     for index, condition in enumerate(specs):
-        e2.seed_nca(cfg.seed + 1_000_000 + replicate, mature.device)
-        state, frozen, donor_reference = modified_reference(mature, condition, plans)
-        desired = modified_target(target_array, condition, plans)
+        seed_everything(cfg.seed + CONTINUATION_SEED_OFFSET + replicate, mature.device)
+        state, frozen, donor_reference = grafted_state_and_reference(mature, condition, plans)
+        desired = composite_target(target_array, condition, plans)
         modified_targets.append(desired)
         for step in range(horizon + 1):
             if step:
@@ -321,21 +247,21 @@ def simulate(
             if state is None or not bool(torch.isfinite(state).all()):
                 failures[index] = step
                 break
-            values = measure(state, target_array, cfg.alpha_threshold)
-            composite_values = measure(state, desired, cfg.alpha_threshold)
+            values = measure_state(state, target_array, cfg.alpha_threshold)
+            composite_values = measure_state(state, desired, cfg.alpha_threshold)
             if not np.isfinite(values).all() or not np.isfinite(composite_values).all():
                 failures[index] = step
                 break
             metrics[index, step] = values
             modified_metrics[index, step] = composite_values
-            in_target[index, step] = e2.inside_regime(values, regime)
+            in_target[index, step] = in_target_regime(values, regime)
             if step in snapshot_indices:
                 snapshots[index, snapshot_indices[step]] = state[0, :4].detach().cpu().numpy()
     return {
         "steps": np.arange(horizon + 1),
         "condition_names": np.array([c.name for c in specs]),
         "condition_references": np.array([c.reference for c in specs]),
-        "metric_names": np.array(METRICS),
+        "metric_names": np.array(TRAJECTORY_METRICS),
         "metrics": metrics,
         "modified_target_metrics": modified_metrics,
         "modified_targets": np.asarray(modified_targets, dtype=np.float32),
@@ -347,91 +273,11 @@ def simulate(
     }
 
 
-def tail_endpoint(tail, body):
-    points = np.argwhere(tail)
-    delta = points[:, None] - points[None, :]
-    distance = np.linalg.norm(delta, axis=-1)
-    graph = csr_matrix(np.where(np.abs(delta).max(axis=-1) == 1, distance, 0))
-    proximal = binary_dilation(body, structure=np.ones((3, 3)))[tuple(points.T)]
-    if not proximal.any():
-        raise ValueError("The tail does not contact the body")
-    geodesic = dijkstra(graph, indices=np.flatnonzero(proximal), min_only=True)
-    if not np.isfinite(geodesic).all():
-        raise ValueError("The tail mask is disconnected")
-    tip = points[int(np.argmax(geodesic))]
-    outward = tip - points[proximal].mean(axis=0)
-    return tip, outward / np.linalg.norm(outward)
-
-
-def insertion_plan(regions, donor="tail"):
-    """Append the intact donor below the gecko tail or after the planaria tail tip."""
-    source = np.argwhere(regions[donor])
-    foreground = np.logical_or.reduce(list(regions.values()))
-    tip, outward = tail_endpoint(regions["tail"], regions["body"])
-    candidates = []
-    if donor == "tail":
-        lower_edge = source[source[:, 0] == source[:, 0].max()]
-        anchor = lower_edge[np.argmin(abs(lower_edge[:, 1] - tip[1]))]
-        donor_anchor = attachment_anchor(regions[donor], regions["body"])
-        dy = int(anchor[0] + 1 - source[:, 0].min())
-        for dx in range(-int(source[:, 1].min()), int(foreground.shape[1] - source[:, 1].max())):
-            shift = np.array([dy, dx])
-            destination = source + shift
-            if (destination < 0).any() or (destination >= np.asarray(foreground.shape)).any():
-                continue
-            if foreground[tuple(destination.T)].any():
-                continue
-            if np.any(np.all(destination == anchor + [1, 0], axis=1)):
-                candidates.append(((abs(donor_anchor[1] + dx - anchor[1]), dx), shift))
-    else:
-        anchor = tip
-        tip_mask = np.zeros_like(foreground)
-        tip_mask[tuple(tip)] = True
-        adjacent_tip = binary_dilation(tip_mask, structure=CROSS) & ~foreground
-        adjacent_foreground = binary_dilation(foreground, structure=CROSS)
-        for shift, destination in translated_candidates(source, foreground.shape):
-            indices = tuple(destination.T)
-            if foreground[indices].any() or not adjacent_tip[indices].any():
-                continue
-            delta = destination.mean(axis=0) - tip
-            forward = float(delta @ outward)
-            lateral = float(np.sum((delta - forward * outward) ** 2))
-            contact_pixels = int(adjacent_foreground[indices].sum())
-            score = (
-                abs(contact_pixels - INSERTION_CONTACT_PIXELS),
-                -contact_pixels,
-                lateral,
-                float(delta @ delta),
-            )
-            candidates.append((score, shift))
-    if not candidates:
-        raise ValueError("No complete donor fits after the tail; increase padding")
-    _, shift = min(candidates, key=lambda item: item[0])
-    return {
-        f"insertion_{donor}": graft_plan(donor, np.zeros_like(foreground), source, shift, anchor)
-    }
-
-
-def geometry(morphology, target, cfg, manipulation="transplant"):
-    regions = primitive_masks(target, morphology, cfg)
-    plans = (
-        insertion_plan(regions, "tail" if morphology == "gecko" else "head")
-        if manipulation == "insertion"
-        else transplant_plans(morphology, regions)
-    )
-    foreground = np.logical_or.reduce(list(regions.values()))
-    for plan in plans.values():
-        intact = foreground & ~plan["wound"]
-        contact = plan["footprint"] & binary_dilation(intact, structure=CROSS)
-        plan["contact_yx"] = np.argwhere(contact)
-    return regions, plans
-
-
-def preview_figure(path, target, regions, plans):
-    plt = e2.plotting()
+def plot_graft_preview(path, target, regions, plans):
+    plt = pyplot()
     fig, axes = plt.subplots(1, len(plans) + 1, figsize=(4 * (len(plans) + 1), 4))
     for axis in axes:
-        axis.imshow(e2.display_rgba(target))
+        axis.imshow(rgba_on_white(target))
         axis.set(xticks=[], yticks=[])
     colors = ("#d04d45", "#3d9d78", "#357abb", "#777777")
     for (name, mask), color in zip(regions.items(), colors):
@@ -489,21 +335,21 @@ def preview_figure(path, target, regions, plans):
         frameon=False,
     )
     fig.tight_layout(rect=(0, 0.09, 1, 1))
-    e2.finish_figure(plt, fig, path)
+    save_figure(fig, path)
 
 
 def preview(args):
     folder = Path(args.output_root) / "previews"
     folder.mkdir(parents=True, exist_ok=True)
-    cfg = e2.Settings()
+    cfg = PairedRunSettings()
     for morphology in args.morphologies:
-        target = e2.load_distill_target(
+        target = load_distill_target(
             Path(args.data_dir) / f"{morphology}.png", cfg.target_size, cfg.padding
         )
         array = target[0].numpy()
-        regions, plans = geometry(morphology, array, cfg, args.manipulation)
+        regions, plans = plan_grafts(morphology, array, cfg, args.manipulation)
         path = folder / f"{morphology}.png"
-        preview_figure(path, array, regions, plans)
+        plot_graft_preview(path, array, regions, plans)
         print(f"Saved anatomical preview: {path.resolve()}", flush=True)
         for name, plan in plans.items():
             print(
@@ -513,7 +359,7 @@ def preview(args):
             )
 
 
-def summarize(payload, metadata, patience):
+def summarize_replicate(payload, metadata, patience):
     rows = []
     for index, name in enumerate(payload["condition_names"]):
         failure = int(payload["numerical_failure_step"][index])
@@ -529,20 +375,22 @@ def summarize(payload, metadata, patience):
             or str(payload["condition_references"][index]) == "donor_local"
             else "none",
             "numerical_failure_step": failure if failure >= 0 else None,
-            "first_sustained_target_step": e2.first_sustained(flags, patience),
+            "first_sustained_target_step": first_sustained_step(flags, patience),
             "fraction_final_200_in_target": float(flags[-min(200, len(flags)) :].mean()),
         }
         row.update(
             {
                 f"final_{metric}": float(value) if np.isfinite(value) else None
-                for metric, value in zip(METRICS, payload["metrics"][index, -1], strict=True)
+                for metric, value in zip(
+                    TRAJECTORY_METRICS, payload["metrics"][index, -1], strict=True
+                )
             }
         )
         row.update(
             {
                 f"final_composite_{metric}": float(value) if np.isfinite(value) else None
                 for metric, value in zip(
-                    METRICS, payload["modified_target_metrics"][index, -1], strict=True
+                    TRAJECTORY_METRICS, payload["modified_target_metrics"][index, -1], strict=True
                 )
             }
         )
@@ -585,7 +433,7 @@ def extend_manifest(manifest, expected, all_conditions, calibration_path):
             **expected,
             "systems": [system],
             "conditions": {system: all_conditions[system]},
-            "calibration_sha256": e2.file_sha256(calibration_path),
+            "calibration_sha256": file_sha256(calibration_path),
         }
         signature = hashlib.sha256(json.dumps(specification, sort_keys=True).encode()).hexdigest()
         if system in additions:
@@ -601,7 +449,7 @@ def extend_manifest(manifest, expected, all_conditions, calibration_path):
                 "conditions": all_conditions[system],
                 "signature": signature,
                 "calibration_sha256": specification["calibration_sha256"],
-                "implementation_sha256": e2.file_sha256(Path(__file__)),
+                "implementation_sha256": file_sha256(Path(__file__)),
                 "definition": "Same manipulation and freeze duration. "
                 + (
                     "Persistent compares free release and local donor restoration after freeze."
@@ -615,14 +463,13 @@ def extend_manifest(manifest, expected, all_conditions, calibration_path):
 
 
 def plot_folder(folder, snapshot_replicates=3):
-    plt = e2.plotting()
-    from scripts.experiment_1 import _set_mse_log_scale
+    plt = pyplot()
 
     manifest = json.loads((folder / "manifest.json").read_text())
     output = folder / "analysis"
     output.mkdir(exist_ok=True)
     entries = recorded_systems(manifest)
-    systems = [system for system in e2.SYSTEMS if system in entries]
+    systems = [system for system in SYSTEMS if system in entries]
     fig, axes = plt.subplots(4, len(systems), figsize=(6.5 * len(systems), 13), squeeze=False)
     palette = plt.get_cmap("tab10")
     summaries = []
@@ -636,7 +483,9 @@ def plot_folder(folder, snapshot_replicates=3):
             meta = json.loads(str(record["metadata"]))
             if meta["signature"] != entries[system]["signature"]:
                 raise ValueError(f"Different experiment protocol: {path}")
-            summaries.extend(summarize(record, meta, manifest["model"]["recovery_patience"]))
+            summaries.extend(
+                summarize_replicate(record, meta, manifest["model"]["recovery_patience"])
+            )
             records.append((record, meta))
         for row, (field, metric, target_name) in enumerate(
             (
@@ -651,7 +500,10 @@ def plot_folder(folder, snapshot_replicates=3):
                 if not records:
                     continue
                 values = np.stack(
-                    [record[field][index, :, METRICS.index(metric)] for record, _ in records]
+                    [
+                        record[field][index, :, TRAJECTORY_METRICS.index(metric)]
+                        for record, _ in records
+                    ]
                 )
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore", RuntimeWarning)
@@ -679,7 +531,7 @@ def plot_folder(folder, snapshot_replicates=3):
                     alpha=0.15,
                 )
             if metric == "target_mse":
-                _set_mse_log_scale(axis)
+                set_mse_log_scale(axis)
             else:
                 axis.set_ylim(-0.02, 1.02)
             axis.axvline(manifest["freeze_steps"], color="#777777", linestyle="--", linewidth=1)
@@ -711,7 +563,7 @@ def plot_folder(folder, snapshot_replicates=3):
                 for col, frame in enumerate(frames):
                     axis = grid[row, col]
                     if np.isfinite(frame).all():
-                        axis.imshow(e2.display_rgba(frame))
+                        axis.imshow(rgba_on_white(frame))
                     else:
                         axis.text(
                             0.5, 0.5, "Numerically\ndiverged", ha="center", va="center", fontsize=8
@@ -739,9 +591,7 @@ def plot_folder(folder, snapshot_replicates=3):
             image.tight_layout(rect=(0, 0, 1, 0.97))
             destination = output / system
             destination.mkdir(exist_ok=True)
-            e2.finish_figure(
-                plt, image, destination / f"snapshots_replica_{meta['replicate']:03d}.png"
-            )
+            save_figure(image, destination / f"snapshots_replica_{meta['replicate']:03d}.png")
     for column in range(len(systems)):
         axes[-1, column].legend(
             loc="upper center", bbox_to_anchor=(0.5, -0.3), ncol=1, fontsize=8, frameon=False
@@ -755,7 +605,19 @@ def plot_folder(folder, snapshot_replicates=3):
     fig.tight_layout(rect=(0, 0.14, 1, 0.95))
     fig.savefig(output / "morphology_metrics.png", dpi=250)
     plt.close(fig)
-    e2.write_csv(output / "per_run_summary.csv", summaries)
+    write_csv(output / "per_run_summary.csv", summaries)
+
+
+def train(args) -> None:
+    train_missing_checkpoints(
+        args.morphologies,
+        ("persistent",),
+        checkpoint_root=Path(args.checkpoint_root),
+        checkpoint_tag=args.checkpoint_tag,
+        data_dir=Path(args.data_dir),
+        device=args.device,
+        training_seed=args.training_seed,
+    )
 
 
 def run(args):
@@ -771,14 +633,16 @@ def run(args):
         raise ValueError(
             "Use positive replicate/freeze counts and a horizon longer than the freeze"
         )
-    cfg = e2.Settings(seed=args.seed, calibration_replicates=args.calibration_replicates, beta=0.1)
-    device = e2.get_device(args.device)
+    cfg = PairedRunSettings(
+        seed=args.seed, calibration_replicates=args.calibration_replicates, beta=0.1
+    )
+    device = get_device(args.device)
     paths = {
-        (morphology, system): e2.checkpoint_path(
+        (morphology, system): checkpoint_path(
             Path(args.checkpoint_root), morphology, system, args.checkpoint_tag
         )
         for morphology in args.morphologies
-        for system in e2.SYSTEMS
+        for system in SYSTEMS
     }
     for path in paths.values():
         if not path.is_file():
@@ -788,12 +652,12 @@ def run(args):
             )
     for morphology in args.morphologies:
         target_path = Path(args.data_dir) / f"{morphology}.png"
-        target = e2.load_distill_target(target_path, cfg.target_size, cfg.padding, device)
+        target = load_distill_target(target_path, cfg.target_size, cfg.padding, device)
         array = target[0].detach().cpu().numpy()
-        regions, plans = geometry(morphology, array, cfg, args.manipulation)
+        regions, plans = plan_grafts(morphology, array, cfg, args.manipulation)
         all_conditions = {
-            system: [vars(condition) for condition in conditions(plans, system, local_beta)]
-            for system in e2.SYSTEMS
+            system: [vars(condition) for condition in build_conditions(plans, system, local_beta)]
+            for system in SYSTEMS
         }
         mask_hash = hashlib.sha256(
             b"".join(
@@ -812,10 +676,8 @@ def run(args):
             "systems": list(systems),
             "conditions": {system: all_conditions[system] for system in systems},
             "geometry_sha256": mask_hash,
-            "target_sha256": e2.file_sha256(target_path),
-            "checkpoints": {
-                system: e2.file_sha256(paths[morphology, system]) for system in e2.SYSTEMS
-            },
+            "target_sha256": file_sha256(target_path),
+            "checkpoints": {system: file_sha256(paths[morphology, system]) for system in SYSTEMS},
             "device": str(device),
             "torch": str(torch.__version__),
             "numpy": np.__version__,
@@ -831,16 +693,16 @@ def run(args):
                 previous, expected, all_conditions, folder / "calibration.json"
             )
             if manifest != previous:
-                e2.save_json(manifest_path, manifest)
+                save_json(manifest_path, manifest)
         else:
             if any(folder.iterdir()):
                 raise FileExistsError(f"Output is not empty and has no manifest: {folder}")
-            e2.save_json(
+            save_json(
                 manifest_path,
                 {
                     **expected,
                     "signature": signature,
-                    "implementation_sha256": e2.file_sha256(Path(__file__)),
+                    "implementation_sha256": file_sha256(Path(__file__)),
                     "geometry": {
                         wound: {
                             "donor": plan["donor"],
@@ -876,28 +738,28 @@ def run(args):
                     ),
                 },
             )
-        preview_figure(
+        plot_graft_preview(
             folder / ("insertion_preview.png" if insertion else "transplant_preview.png"),
             array,
             regions,
             plans,
         )
         models = {
-            system: e2.load_growing_checkpoint(
+            system: load_growing_checkpoint(
                 paths[morphology, system],
                 channels=cfg.channels,
                 hidden_size=cfg.hidden_size,
                 update_probability=cfg.fire_rate,
                 device=device,
             )
-            for system in e2.SYSTEMS
+            for system in SYSTEMS
         }
         calibration = folder / "calibration.json"
         if calibration.exists():
             regime = json.loads(calibration.read_text())
         else:
-            regime, _ = e2.calibrate(models, target, cfg)
-            e2.save_json(calibration, regime)
+            regime, _ = calibrate_target_regime(models, target, cfg)
+            save_json(calibration, regime)
         for system in systems:
             signature = recorded_systems(json.loads(manifest_path.read_text()))[system]["signature"]
             model = models[system]
@@ -920,7 +782,7 @@ def run(args):
                     f"{args.manipulation}: {morphology}/{system}, replica {replicate:03d}",
                     flush=True,
                 )
-                mature, mature_step, reason = e2.develop(
+                mature, mature_step, reason = develop_to_target(
                     model, target, regime, cfg, cfg.seed + replicate
                 )
                 metadata = {
@@ -928,12 +790,12 @@ def run(args):
                     "system": system,
                     "replicate": replicate,
                     "development_seed": cfg.seed + replicate,
-                    "continuation_seed": cfg.seed + 1_000_000 + replicate,
+                    "continuation_seed": cfg.seed + CONTINUATION_SEED_OFFSET + replicate,
                     "mature_step": mature_step,
                     "reason": reason,
                 }
                 if mature is None:
-                    e2.save_json(excluded, metadata)
+                    save_json(excluded, metadata)
                     continue
                 result = simulate(
                     model,
@@ -948,7 +810,7 @@ def run(args):
                     args.freeze_steps,
                     local_beta,
                 )
-                e2.save_npz(path, **result, metadata=np.array(json.dumps(metadata)))
+                save_npz(path, **result, metadata=np.array(json.dumps(metadata)))
         plot_folder(folder, args.snapshot_replicates)
 
 
@@ -958,7 +820,7 @@ def plot(args):
 
 
 def final_snapshots(args):
-    plt = e2.plotting()
+    plt = pyplot()
     for morphology in args.morphologies:
         folder = Path(args.output_root) / morphology
         manifest = json.loads((folder / "manifest.json").read_text())
@@ -977,7 +839,9 @@ def final_snapshots(args):
                             raise ValueError(f"Different saved conditions: {path}")
                         indices = np.flatnonzero(archive["snapshot_steps"] == horizon)
                         if len(indices) != 1:
-                            raise ValueError(f"No unique saved final snapshot at t={horizon}: {path}")
+                            raise ValueError(
+                                f"No unique saved final snapshot at t={horizon}: {path}"
+                            )
                         frames = archive["snapshots"][:, int(indices[0])].copy()
                         failures = archive["numerical_failure_step"]
                 else:
@@ -1007,7 +871,7 @@ def final_snapshots(args):
                     elif failures[index] >= 0 or not np.isfinite(frames[index]).all():
                         label = "Numerically\ndiverged"
                     else:
-                        axis.imshow(e2.display_rgba(frames[index]), interpolation="nearest")
+                        axis.imshow(rgba_on_white(frames[index]), interpolation="nearest")
                         continue
                     axis.text(0.5, 0.5, label, ha="center", va="center", transform=axis.transAxes)
                 title = condition.label.replace(" | ", "\n")
@@ -1016,7 +880,7 @@ def final_snapshots(args):
                 )
                 figure.tight_layout(rect=(0, 0, 1, 0.9))
                 path = destination / f"final_t{horizon}__{condition.name}.png"
-                e2.finish_figure(plt, figure, path)
+                save_figure(figure, path)
                 print(f"Saved final population: {path}", flush=True)
 
 
@@ -1027,7 +891,7 @@ def main():
         "train", help="Train missing Persistent checkpoints with the existing protocol"
     )
     training.add_argument("--training-seed", type=int, default=0)
-    training.set_defaults(handler=e2.train, systems=("persistent",))
+    training.set_defaults(handler=train)
     running = commands.add_parser(
         "run",
         help="Run transplant or insertion with Growing restore and paired Persistent conditions",
@@ -1046,8 +910,8 @@ def main():
     running.add_argument(
         "--systems",
         nargs="+",
-        choices=e2.SYSTEMS,
-        default=e2.SYSTEMS,
+        choices=SYSTEMS,
+        default=SYSTEMS,
         help="Models to record; completed replicas are skipped (default: both)",
     )
     running.set_defaults(handler=run)
@@ -1072,9 +936,7 @@ def main():
         sub.add_argument("--device", default="auto")
     for sub in (running, previewing, plotting, final):
         sub.add_argument("--output-root", default=None)
-        sub.add_argument(
-            "--manipulation", choices=("transplant", "insertion"), default="transplant"
-        )
+        sub.add_argument("--manipulation", choices=MANIPULATIONS, default="transplant")
     for sub in (running, plotting):
         sub.add_argument("--snapshot-replicates", type=int, default=3)
     args = parser.parse_args()

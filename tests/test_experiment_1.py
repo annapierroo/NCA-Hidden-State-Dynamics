@@ -1,58 +1,46 @@
-import errno
+import csv
 import json
+import warnings
+
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 import torch
-import csv
-import warnings
-import matplotlib.pyplot as plt
-from PIL import Image
 
-from scripts import experiment_1 as experiment
-from pathlib import Path
-from scripts.experiment_1 import load_experiment_config
 from latent_nca.artifacts import file_sha256
-from scripts.experiment_1 import (
-    ConditionSpec,
-    TemporalAttractorSettings,
-    _record_condition,
-    apply_post_step_intervention,
-    load_experiment_config,
-)
-from latent_nca.experiment_1.metrics import (
+from latent_nca.evaluation import (
     MorphologyEvaluator,
     TargetRegime,
-    first_sustained_true,
+    first_sustained_step,
     hidden_channel_metrics,
     survival_outcome,
     visible_channel_metrics,
 )
+from latent_nca.plotting import set_mse_log_scale
+from scripts import experiment_1 as experiment
 from scripts.experiment_1 import (
     AnalysisConfig,
     ConditionSpec,
     EvaluationConfig,
     ExperimentConfig,
     InterventionConfig,
+    TemporalAttractorSettings,
     _finite_mean_std_count,
     _finite_median_quantiles_count,
+    _fit_projection,
+    _record_condition,
+    _record_step,
     _run_branch,
-    _set_mse_log_scale,
+    _state_feature,
+    _transform_with_residual,
     apply_post_step_intervention,
     build_conditions,
+    load_experiment_config,
     plot_core_morphology_metrics,
     plot_core_morphology_metrics_robust,
-    plot_visible_channel_dynamics,
     resolve_intervention_reference,
-    TemporalAttractorSettings,
-        _fit_projection,
-        _record_condition,
-        _record_step,
-        _resolved_conditions,
-        _state_feature,
-        _trajectory_legend_handles,
-        _transform_with_residual,
-        load_experiment_config,
 )
+
 
 def test_masked_freeze_preserves_rgba_and_background_on_rectangular_grid():
     state = torch.arange(16 * 4 * 6, dtype=torch.float32).reshape(1, 16, 4, 6)
@@ -273,7 +261,6 @@ def test_nonfinite_hidden_states_are_rejected_before_target_attainment():
     assert result[-1] == "nonfinite_during_development"
 
 
-
 def test_snapshot_selection_uses_all_conditions_and_penalizes_missing_values():
     constant = {name: np.ones((3, 5)) for name in ("target_region_mse", "alpha_iou", "area_ratio")}
     varying = {
@@ -290,9 +277,6 @@ def test_snapshot_selection_uses_all_conditions_and_penalizes_missing_values():
     assert scores[0] > scores[1]
 
 
-
-
-
 def test_target_regime_calibration_uses_requested_tails():
     records = {
         "target_mse": np.arange(1, 11, dtype=float),
@@ -307,8 +291,8 @@ def test_target_regime_calibration_uses_requested_tails():
 
 
 def test_attainment_and_survival_require_sustained_runs():
-    assert first_sustained_true([False, True, True, False, True, True, True], 3) == 6
-    assert first_sustained_true([True, False, True], 2) is None
+    assert first_sustained_step([False, True, True, False, True, True, True], 3) == 4
+    assert first_sustained_step([True, False, True], 2) is None
 
     outcome = survival_outcome([True, False, True, False, False, False, True], patience=3)
     assert outcome.event_observed
@@ -418,6 +402,7 @@ def test_evaluator_rejects_nonfinite_hidden_state_without_reference(invalid):
     state = torch.ones(1, 16, 4, 4)
     state[:, 4, 0, 0] = invalid
     assert all(np.isnan(value) for value in MorphologyEvaluator(target).evaluate(state).values())
+
 
 @pytest.mark.parametrize(
     "condition", build_conditions(InterventionConfig()), ids=lambda case: case.name
@@ -544,7 +529,7 @@ def test_mse_log_axis_keeps_limits_and_ticks_finite(tmp_path, minimum, maximum):
         axis.plot([0, 1], values)
         with warnings.catch_warnings():
             warnings.simplefilter("error", RuntimeWarning)
-            _set_mse_log_scale(axis)
+            set_mse_log_scale(axis)
             figure.tight_layout()
             figure.savefig(tmp_path / "log_axis.png")
         lower, upper = axis.get_ylim()
@@ -848,6 +833,7 @@ def test_all_invalid_population_produces_no_morphology_curve(tmp_path, monkeypat
         line = next(line for line in axis.lines if "(n=" in line.get_label())
         assert line.get_xdata().size == 0
         assert line.get_ydata().size == 0
+
 
 def test_freeze_and_restore_only_replace_hidden_channels():
     mature = torch.zeros(1, 16, 4, 4)
@@ -1155,7 +1141,6 @@ def test_hidden_reference_distance_is_distinct_from_distance_to_h_star():
 
     assert metrics["hidden_relative_l2"] == 0.0
     assert np.isclose(metrics["hidden_reference_relative_l2"], 1.0)
-
 
 
 def test_state_feature_uses_all_channels_in_center_crop():
