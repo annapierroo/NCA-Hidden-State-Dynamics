@@ -507,9 +507,11 @@ def test_final_snapshots_use_all_saved_replicas_without_replay(
     (source / "replicate_007.json").write_text(
         json.dumps({"signature": signature, "system": "persistent", "replicate": 7})
     )
+    from latent_nca import plotting
+
     monkeypatch.setattr(experiment, "advance", lambda *a, **k: pytest.fail("Unexpected replay"))
     captured = []
-    save = experiment.save_figure
+    save = plotting.save_figure
 
     def inspect(figure, path):
         assert [axis.get_title() for axis in figure.axes[:3]] == [
@@ -526,7 +528,7 @@ def test_final_snapshots_use_all_saved_replicas_without_replay(
         captured.append(path)
         save(figure, path)
 
-    monkeypatch.setattr(experiment, "save_figure", inspect)
+    monkeypatch.setattr(plotting, "save_figure", inspect)
     args = SimpleNamespace(output_root=tmp_path, morphologies=["planaria"], columns=2)
     if not has_final_snapshot:
         with pytest.raises(ValueError, match="saved final snapshot at t=9"):

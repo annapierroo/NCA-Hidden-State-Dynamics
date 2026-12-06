@@ -22,6 +22,21 @@ Each dataset also contains an anatomical preview, its original `manifest.json`
 and `calibration.json`. The manifest records the precise conditions, geometry,
 checkpoint hashes, seeds and numerical environment.
 
+## Final Populations
+
+Final RGBA state of all 30 replicas at step 6,000, one figure per model and condition, drawn from snapshots saved during the runs. For Persistent NCA each graft has two figures: free evolution after the freeze and local restoration (beta = 0.1) inside the graft footprint. A replica that diverged numerically or never reached the target would be marked in its panel; none did.
+
+| Manipulation | Morphology | Model | Control | Grafted conditions |
+| --- | --- | --- | --- | --- |
+| Transplant | Gecko | Persistent NCA | [Control](transplant/gecko/analysis/persistent/final_t6000__control.png) | Leg from tail: [free](transplant/gecko/analysis/persistent/final_t6000__transplant_leg_from_tail.png) / [local restore](transplant/gecko/analysis/persistent/final_t6000__transplant_leg_from_tail_local_restore.png); Head from leg: [free](transplant/gecko/analysis/persistent/final_t6000__transplant_head_from_leg.png) / [local restore](transplant/gecko/analysis/persistent/final_t6000__transplant_head_from_leg_local_restore.png); Tail from head: [free](transplant/gecko/analysis/persistent/final_t6000__transplant_tail_from_head.png) / [local restore](transplant/gecko/analysis/persistent/final_t6000__transplant_tail_from_head_local_restore.png) |
+| Transplant | Gecko | Growing NCA + restore | [Control](transplant/gecko/analysis/growing_restore/final_t6000__control.png) | [Leg from tail](transplant/gecko/analysis/growing_restore/final_t6000__transplant_leg_from_tail.png) / [Head from leg](transplant/gecko/analysis/growing_restore/final_t6000__transplant_head_from_leg.png) / [Tail from head](transplant/gecko/analysis/growing_restore/final_t6000__transplant_tail_from_head.png) |
+| Transplant | Planaria | Persistent NCA | [Control](transplant/planaria/analysis/persistent/final_t6000__control.png) | Head from tail: [free](transplant/planaria/analysis/persistent/final_t6000__transplant_head_from_tail.png) / [local restore](transplant/planaria/analysis/persistent/final_t6000__transplant_head_from_tail_local_restore.png); Tail from head: [free](transplant/planaria/analysis/persistent/final_t6000__transplant_tail_from_head.png) / [local restore](transplant/planaria/analysis/persistent/final_t6000__transplant_tail_from_head_local_restore.png) |
+| Transplant | Planaria | Growing NCA + restore | [Control](transplant/planaria/analysis/growing_restore/final_t6000__control.png) | [Head from tail](transplant/planaria/analysis/growing_restore/final_t6000__transplant_head_from_tail.png) / [Tail from head](transplant/planaria/analysis/growing_restore/final_t6000__transplant_tail_from_head.png) |
+| Insertion | Gecko | Persistent NCA | [Control](insertion/gecko/analysis/persistent/final_t6000__control.png) | Second tail: [free](insertion/gecko/analysis/persistent/final_t6000__insert_tail.png) / [local restore](insertion/gecko/analysis/persistent/final_t6000__insert_tail_local_restore.png) |
+| Insertion | Gecko | Growing NCA + restore | [Control](insertion/gecko/analysis/growing_restore/final_t6000__control.png) | [Second tail](insertion/gecko/analysis/growing_restore/final_t6000__insert_tail.png) |
+| Insertion | Planaria | Persistent NCA | [Control](insertion/planaria/analysis/persistent/final_t6000__control.png) | Second head: [free](insertion/planaria/analysis/persistent/final_t6000__insert_head.png) / [local restore](insertion/planaria/analysis/persistent/final_t6000__insert_head_local_restore.png) |
+| Insertion | Planaria | Growing NCA + restore | [Control](insertion/planaria/analysis/growing_restore/final_t6000__control.png) | [Second head](insertion/planaria/analysis/growing_restore/final_t6000__insert_head.png) |
+
 ## Protocol
 
 - Development starts from the model's seed and ends after five consecutive
@@ -94,8 +109,9 @@ PYTHONPATH=src:. .venv/bin/python -m scripts.experiment_3 run \
 
 The default destinations are `reports/experiment_3/transplant` and
 `reports/experiment_3/insertion`. Completed compatible replicas are reused.
-Use `preview` to inspect masks or `plot` to regenerate figures without running
-the simulations again, selecting the same `--manipulation`.
+Use `preview` to inspect masks, `plot` to regenerate figures and `final-snapshots`
+for the final-population figures, all without running the simulations again and
+selecting the same `--manipulation`.
 
 The publication files are byte-for-byte copies of existing local outputs.
 [export_manifest.json](export_manifest.json) records their sizes and SHA-256

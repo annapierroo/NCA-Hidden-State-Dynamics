@@ -48,6 +48,35 @@ def rgba_on_white(rgba) -> np.ndarray:
     return np.clip(rgba[:3] + 1 - alpha, 0, 1).transpose(1, 2, 0)
 
 
+def plot_final_population(path: Path, frames: dict, title: str, columns: int = 6) -> None:
+    """Grid with one panel per replica, showing its final RGBA state.
+
+    `frames` maps replica IDs, in display order, to an RGBA array of shape [C, H, W].
+    A string in place of the array is drawn as a note for a replica without a valid
+    final state, such as a numerically diverged run.
+    """
+    plt = pyplot()
+    columns = min(columns, len(frames))
+    rows = math.ceil(len(frames) / columns)
+    figure, axes = plt.subplots(
+        rows,
+        columns,
+        figsize=(2 * columns, 2 * rows + 0.25 * (title.count("\n") + 1)),
+        squeeze=False,
+        layout="constrained",
+    )
+    for axis in axes.flat:
+        axis.set_axis_off()
+    for axis, (replica, frame) in zip(axes.flat, frames.items()):
+        axis.set_title(f"Replica {replica:03d}", fontsize=9)
+        if isinstance(frame, str):
+            axis.text(0.5, 0.5, frame, ha="center", va="center", transform=axis.transAxes)
+        else:
+            axis.imshow(rgba_on_white(frame), interpolation="nearest")
+    figure.suptitle(title, fontsize=13)
+    save_figure(figure, path)
+
+
 def set_mse_log_scale(axis) -> None:
     """Log y-axis fitted to the positive data, with at most about eight decade ticks.
 

@@ -33,7 +33,13 @@ from latent_nca.paired_systems import (
     develop_to_target,
     train_missing_checkpoints,
 )
-from latent_nca.plotting import pyplot, rgba_on_white, save_figure, set_mse_log_scale
+from latent_nca.plotting import (
+    plot_final_population,
+    pyplot,
+    rgba_on_white,
+    save_figure,
+    set_mse_log_scale,
+)
 
 PROTOCOL = "experiment_3_translation_only_v1"
 MORPHOLOGIES = ("gecko", "planaria")
@@ -820,7 +826,6 @@ def plot(args):
 
 
 def final_snapshots(args):
-    plt = pyplot()
     for morphology in args.morphologies:
         folder = Path(args.output_root) / morphology
         manifest = json.loads((folder / "manifest.json").read_text())
@@ -854,33 +859,25 @@ def final_snapshots(args):
             records.sort(key=lambda record: record[0])
             if len({record[0] for record in records}) != len(records):
                 raise ValueError(f"Duplicate saved replicas: {folder / system}")
-            columns = min(args.columns, len(records))
-            rows = (len(records) + columns - 1) // columns
             destination = folder / "analysis" / system
             destination.mkdir(parents=True, exist_ok=True)
             for index, condition in enumerate(specs):
-                figure, axes = plt.subplots(
-                    rows, columns, figsize=(2 * columns, 2 * rows + 1), squeeze=False
-                )
-                for axis in axes.flat:
-                    axis.set_axis_off()
-                for axis, (replica, frames, failures) in zip(axes.flat, records):
-                    axis.set_title(f"Replica {replica:03d}", fontsize=9)
+                panels = {}
+                for replica, frames, failures in records:
                     if frames is None:
-                        label = "Target not\nattained"
+                        panels[replica] = "Target not\nattained"
                     elif failures[index] >= 0 or not np.isfinite(frames[index]).all():
-                        label = "Numerically\ndiverged"
+                        panels[replica] = "Numerically\ndiverged"
                     else:
-                        axis.imshow(rgba_on_white(frames[index]), interpolation="nearest")
-                        continue
-                    axis.text(0.5, 0.5, label, ha="center", va="center", transform=axis.transAxes)
+                        panels[replica] = frames[index]
                 title = condition.label.replace(" | ", "\n")
-                figure.suptitle(
-                    f"{morphology}: {system} | t={horizon} | n={len(records)}\n{title}", fontsize=13
-                )
-                figure.tight_layout(rect=(0, 0, 1, 0.9))
                 path = destination / f"final_t{horizon}__{condition.name}.png"
-                save_figure(figure, path)
+                plot_final_population(
+                    path,
+                    panels,
+                    f"{morphology}: {system} | t={horizon} | n={len(records)}\n{title}",
+                    columns=args.columns,
+                )
                 print(f"Saved final population: {path}", flush=True)
 
 

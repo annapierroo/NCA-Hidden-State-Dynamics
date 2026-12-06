@@ -202,6 +202,18 @@
   ],
   "files": [
     {
+      "path": "insertion/gecko/analysis/growing_restore/final_t6000__control.png",
+      "source": "reports/experiment_3/insertion/gecko/analysis/growing_restore/final_t6000__control.png",
+      "bytes": 157655,
+      "sha256": "db7e9b4b76ca7cc18f04705d8705498d2f82104c9ffbe93cdfe28d6464ef24a3"
+    },
+    {
+      "path": "insertion/gecko/analysis/growing_restore/final_t6000__insert_tail.png",
+      "source": "reports/experiment_3/insertion/gecko/analysis/growing_restore/final_t6000__insert_tail.png",
+      "bytes": 185274,
+      "sha256": "8c906add18c9ba5bf421af364838c8e045b47eec2a8462b29201faf7d6ec02bd"
+    },
+    {
       "path": "insertion/gecko/analysis/growing_restore/snapshots_replica_004.png",
       "source": "reports/experiment_3/insertion/gecko/analysis/growing_restore/snapshots_replica_004.png",
       "bytes": 452559,
@@ -230,6 +242,24 @@
       "source": "reports/experiment_3/insertion/gecko/analysis/per_run_summary.csv",
       "bytes": 35700,
       "sha256": "c7ce87a620f12c50ba54b5ae3757da40fd1f43ccf6773829482159e607acf754"
+    },
+    {
+      "path": "insertion/gecko/analysis/persistent/final_t6000__control.png",
+      "source": "reports/experiment_3/insertion/gecko/analysis/persistent/final_t6000__control.png",
+      "bytes": 74560,
+      "sha256": "2ede882f11e6e7082d46380fefa1772b3ac3c1275f45d7e0311297474aa19d4f"
+    },
+    {
+      "path": "insertion/gecko/analysis/persistent/final_t6000__insert_tail.png",
+      "source": "reports/experiment_3/insertion/gecko/analysis/persistent/final_t6000__insert_tail.png",
+      "bytes": 107614,
+      "sha256": "9e48203a23b61f25ec51d630bb015cd9e9780b00d31be084084cea29d092eabc"
+    },
+    {
+      "path": "insertion/gecko/analysis/persistent/final_t6000__insert_tail_local_restore.png",
+      "source": "reports/experiment_3/insertion/gecko/analysis/persistent/final_t6000__insert_tail_local_restore.png",
+      "bytes": 137690,
+      "sha256": "0d52532c558c60f903d412f7d27a0c6574b724bbd2e36ccbb20aec3fb9174808"
     },
     {
       "path": "insertion/gecko/analysis/persistent/snapshots_replica_001.png",
@@ -268,6 +298,18 @@
       "sha256": "05e9dba56c2bbfae88f965ffcc1632bb28f0ac9fc54b8a589ee43cce9821abc0"
     },
     {
+      "path": "insertion/planaria/analysis/growing_restore/final_t6000__control.png",
+      "source": "reports/experiment_3/insertion/planaria/analysis/growing_restore/final_t6000__control.png",
+      "bytes": 181727,
+      "sha256": "32ad94d04bea45e4c579f37808db9d2031d44e3f82fb64007d862670200130f5"
+    },
+    {
+      "path": "insertion/planaria/analysis/growing_restore/final_t6000__insert_head.png",
+      "source": "reports/experiment_3/insertion/planaria/analysis/growing_restore/final_t6000__insert_head.png",
+      "bytes": 555001,
+      "sha256": "f6967e8ec0fb3dd8299de90b33e6686332ad60b8ed8bf7c28172baf0bc4eb491"
+    },
+    {
       "path": "insertion/planaria/analysis/growing_restore/snapshots_replica_004.png",
       "source": "reports/experiment_3/insertion/planaria/analysis/growing_restore/snapshots_replica_004.png",
       "bytes": 472780,
@@ -296,6 +338,24 @@
       "source": "reports/experiment_3/insertion/planaria/analysis/per_run_summary.csv",
       "bytes": 34642,
       "sha256": "da744738017e7d24c053ac8b386258046c78e552b44f4eef30a6eb5314cc6a4c"
+    },
+    {
+      "path": "insertion/planaria/analysis/persistent/final_t6000__control.png",
+      "source": "reports/experiment_3/insertion/planaria/analysis/persistent/final_t6000__control.png",
+      "bytes": 58374,
+      "sha256": "730404f97de06043afff45b954ce322783d8a6e3e2f88b65b70c6bc211128f17"
+    },
+    {
+      "path": "insertion/planaria/analysis/persistent/final_t6000__insert_head.png",
+      "source": "reports/experiment_3/insertion/planaria/analysis/persistent/final_t6000__insert_head.png",
+      "bytes": 172477,
+      "sha256": "8302f8b1d41323205666d901050eb23afb7a628f2fb4b5023d90d98d56798f49"
+    },
+    {
+      "path": "insertion/planaria/analysis/persistent/final_t6000__insert_head_local_restore.png",
+      "source": "reports/experiment_3/insertion/planaria/analysis/persistent/final_t6000__insert_head_local_restore.png",
+      "bytes": 169882,
+      "sha256": "ee968f27da994799ee94fb9474c7138dbfd36d59c136b383b883593d27d91ad2"
     },
     {
       "path": "insertion/planaria/analysis/persistent/snapshots_replica_016.png",
@@ -334,6 +394,30 @@
       "sha256": "7b1d94407f1dc1f8e82a72ae4bcb2ca8a2844cd30260fdff38b0a59135aafce5"
     },
     {
+      "path": "transplant/gecko/analysis/growing_restore/final_t6000__control.png",
+      "source": "reports/experiment_3/transplant/gecko/analysis/growing_restore/final_t6000__control.png",
+      "bytes": 157655,
+      "sha256": "db7e9b4b76ca7cc18f04705d8705498d2f82104c9ffbe93cdfe28d6464ef24a3"
+    },
+    {
+      "path": "transplant/gecko/analysis/growing_restore/final_t6000__transplant_head_from_leg.png",
+      "source": "reports/experiment_3/transplant/gecko/analysis/growing_restore/final_t6000__transplant_head_from_leg.png",
+      "bytes": 169515,
+      "sha256": "5429ce5460252d969ba02135241bc6ff89296d57244acb646efe6218e769ef6f"
+    },
+    {
+      "path": "transplant/gecko/analysis/growing_restore/final_t6000__transplant_leg_from_tail.png",
+      "source": "reports/experiment_3/transplant/gecko/analysis/growing_restore/final_t6000__transplant_leg_from_tail.png",
+      "bytes": 169888,
+      "sha256": "d6f332c87d2023ec3356181b000c62a9fa6d3caef6bdfc2ee1f0ff9da687663c"
+    },
+    {
+      "path": "transplant/gecko/analysis/growing_restore/final_t6000__transplant_tail_from_head.png",
+      "source": "reports/experiment_3/transplant/gecko/analysis/growing_restore/final_t6000__transplant_tail_from_head.png",
+      "bytes": 178251,
+      "sha256": "7de176cc9dfe1359547819114c5653a58deae3f3c3e30c68a7a9f57687467556"
+    },
+    {
       "path": "transplant/gecko/analysis/growing_restore/snapshots_replica_004.png",
       "source": "reports/experiment_3/transplant/gecko/analysis/growing_restore/snapshots_replica_004.png",
       "bytes": 1025704,
@@ -362,6 +446,48 @@
       "source": "reports/experiment_3/transplant/gecko/analysis/per_run_summary.csv",
       "bytes": 82205,
       "sha256": "af077758d3c696f3caf83f04310949e989ea5fa5f21ede8565659df444893f16"
+    },
+    {
+      "path": "transplant/gecko/analysis/persistent/final_t6000__control.png",
+      "source": "reports/experiment_3/transplant/gecko/analysis/persistent/final_t6000__control.png",
+      "bytes": 74560,
+      "sha256": "2ede882f11e6e7082d46380fefa1772b3ac3c1275f45d7e0311297474aa19d4f"
+    },
+    {
+      "path": "transplant/gecko/analysis/persistent/final_t6000__transplant_head_from_leg.png",
+      "source": "reports/experiment_3/transplant/gecko/analysis/persistent/final_t6000__transplant_head_from_leg.png",
+      "bytes": 193140,
+      "sha256": "9bb85b1460756b7322e2c708ed62c3103dfb7b95ff944f48b756034e997e82e3"
+    },
+    {
+      "path": "transplant/gecko/analysis/persistent/final_t6000__transplant_head_from_leg_local_restore.png",
+      "source": "reports/experiment_3/transplant/gecko/analysis/persistent/final_t6000__transplant_head_from_leg_local_restore.png",
+      "bytes": 205981,
+      "sha256": "cf24d7d89e46d33cb63fbcb41282790f91cab8be171b7617eb3302562ff9989f"
+    },
+    {
+      "path": "transplant/gecko/analysis/persistent/final_t6000__transplant_leg_from_tail.png",
+      "source": "reports/experiment_3/transplant/gecko/analysis/persistent/final_t6000__transplant_leg_from_tail.png",
+      "bytes": 83381,
+      "sha256": "a17c8fbaf3b595cb82151524613b5ddf7edfef7db5f348ca6e6ecf8886ca80a3"
+    },
+    {
+      "path": "transplant/gecko/analysis/persistent/final_t6000__transplant_leg_from_tail_local_restore.png",
+      "source": "reports/experiment_3/transplant/gecko/analysis/persistent/final_t6000__transplant_leg_from_tail_local_restore.png",
+      "bytes": 161793,
+      "sha256": "75a78658f62db608b066262125e5d7915724610076aa7f5dad8d87ac4687ffa5"
+    },
+    {
+      "path": "transplant/gecko/analysis/persistent/final_t6000__transplant_tail_from_head.png",
+      "source": "reports/experiment_3/transplant/gecko/analysis/persistent/final_t6000__transplant_tail_from_head.png",
+      "bytes": 82588,
+      "sha256": "bad6e582c07612a265d36b3d0a56539908d4bfcb64f285a57e04f90b7bdbe32e"
+    },
+    {
+      "path": "transplant/gecko/analysis/persistent/final_t6000__transplant_tail_from_head_local_restore.png",
+      "source": "reports/experiment_3/transplant/gecko/analysis/persistent/final_t6000__transplant_tail_from_head_local_restore.png",
+      "bytes": 124171,
+      "sha256": "7348c24d05c2a21b44ce31aaaa4714561592909070af2c2822d6c68a16940870"
     },
     {
       "path": "transplant/gecko/analysis/persistent/snapshots_replica_001.png",
@@ -400,6 +526,24 @@
       "sha256": "abe4b15a3894e59a0f4e02bb6f6a603aab1a237e22a27b40154f1ce610ce3b50"
     },
     {
+      "path": "transplant/planaria/analysis/growing_restore/final_t6000__control.png",
+      "source": "reports/experiment_3/transplant/planaria/analysis/growing_restore/final_t6000__control.png",
+      "bytes": 181727,
+      "sha256": "32ad94d04bea45e4c579f37808db9d2031d44e3f82fb64007d862670200130f5"
+    },
+    {
+      "path": "transplant/planaria/analysis/growing_restore/final_t6000__transplant_head_from_tail.png",
+      "source": "reports/experiment_3/transplant/planaria/analysis/growing_restore/final_t6000__transplant_head_from_tail.png",
+      "bytes": 417230,
+      "sha256": "664f459940988e903e4364e4093e7ed260a14701ee3f0004187b1cc68d65718b"
+    },
+    {
+      "path": "transplant/planaria/analysis/growing_restore/final_t6000__transplant_tail_from_head.png",
+      "source": "reports/experiment_3/transplant/planaria/analysis/growing_restore/final_t6000__transplant_tail_from_head.png",
+      "bytes": 529847,
+      "sha256": "a88aa80822ec03b285165eb320fcfdb04d5e8654059697ee7ebc787357c463ef"
+    },
+    {
       "path": "transplant/planaria/analysis/growing_restore/snapshots_replica_004.png",
       "source": "reports/experiment_3/transplant/planaria/analysis/growing_restore/snapshots_replica_004.png",
       "bytes": 824683,
@@ -428,6 +572,36 @@
       "source": "reports/experiment_3/transplant/planaria/analysis/per_run_summary.csv",
       "bytes": 57758,
       "sha256": "041f1848aa3103aa5acf4ce6ac9f2a2a4db538f1ff210865029cdb0410d9d037"
+    },
+    {
+      "path": "transplant/planaria/analysis/persistent/final_t6000__control.png",
+      "source": "reports/experiment_3/transplant/planaria/analysis/persistent/final_t6000__control.png",
+      "bytes": 58374,
+      "sha256": "730404f97de06043afff45b954ce322783d8a6e3e2f88b65b70c6bc211128f17"
+    },
+    {
+      "path": "transplant/planaria/analysis/persistent/final_t6000__transplant_head_from_tail.png",
+      "source": "reports/experiment_3/transplant/planaria/analysis/persistent/final_t6000__transplant_head_from_tail.png",
+      "bytes": 243220,
+      "sha256": "731d3bf79f11fcb6c533b80bbb87b8ab54af96be01184f65b163170f4d0ddecc"
+    },
+    {
+      "path": "transplant/planaria/analysis/persistent/final_t6000__transplant_head_from_tail_local_restore.png",
+      "source": "reports/experiment_3/transplant/planaria/analysis/persistent/final_t6000__transplant_head_from_tail_local_restore.png",
+      "bytes": 226903,
+      "sha256": "c570a0a711097cb294fbf0ac6d569105ff1eabc995112302a490ee8e0b116a74"
+    },
+    {
+      "path": "transplant/planaria/analysis/persistent/final_t6000__transplant_tail_from_head.png",
+      "source": "reports/experiment_3/transplant/planaria/analysis/persistent/final_t6000__transplant_tail_from_head.png",
+      "bytes": 274952,
+      "sha256": "11a6887614486179020f86099c9713ad5d034012afa3df40f93d8203aee3463f"
+    },
+    {
+      "path": "transplant/planaria/analysis/persistent/final_t6000__transplant_tail_from_head_local_restore.png",
+      "source": "reports/experiment_3/transplant/planaria/analysis/persistent/final_t6000__transplant_tail_from_head_local_restore.png",
+      "bytes": 276833,
+      "sha256": "4d7616c3fd7304225b0f05d9a17963b194d3467f1c7a2adc158a30aa3c301758"
     },
     {
       "path": "transplant/planaria/analysis/persistent/snapshots_replica_016.png",

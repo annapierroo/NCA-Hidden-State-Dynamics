@@ -45,7 +45,13 @@ from latent_nca.paired_systems import (
     restored_update,
     train_missing_checkpoints,
 )
-from latent_nca.plotting import CONDITION_COLORS, pyplot, rgba_on_white, save_figure
+from latent_nca.plotting import (
+    CONDITION_COLORS,
+    plot_final_population,
+    pyplot,
+    rgba_on_white,
+    save_figure,
+)
 
 MORPHOLOGIES = ("gecko", "butterfly")
 NOISE_BRANCHES = ("noise_0p1", "noise_0p25")
@@ -1621,6 +1627,72 @@ def regenerate_snapshots(args) -> None:
         raise FileNotFoundError("No Experiment 2 manifests found")
 
 
+def final_snapshots(args) -> None:
+    """Plot every replica's state at the horizon, one figure per model and condition."""
+    found = False
+    for morphology, folder in result_folders(args):
+        found = True
+        settings = json.loads((folder / "manifest.json").read_text())["settings"]
+        horizon = PairedRunSettings(**settings).horizon
+        for system in SYSTEMS:
+            records, branches = [], None
+            for result_dir in sorted((folder / system).glob("replicate_*")):
+                metadata_path = result_dir / "metadata.json"
+                archive_path = result_dir / "trajectories.npz"
+                if not metadata_path.exists():
+                    continue
+                metadata = json.loads(metadata_path.read_text())
+                if metadata["system"] != system:
+                    raise ValueError(f"Different model recorded in {result_dir}")
+                if metadata["status"] == "excluded":
+                    records.append((int(metadata["replicate"]), None, None))
+                    continue
+                if not archive_path.exists():
+                    continue
+                with np.load(archive_path, allow_pickle=False) as archive:
+                    names = archive["branch_names"].tolist()
+                    if branches is None:
+                        branches = names
+                    elif names != branches:
+                        raise ValueError(f"Different saved conditions: {result_dir}")
+                    indices = np.flatnonzero(archive["snapshot_steps"] == horizon)
+                    if len(indices) != 1:
+                        raise ValueError(
+                            f"No unique saved final snapshot at t={horizon}: {result_dir}"
+                        )
+                    frames = archive["snapshots"][:, int(indices[0])].copy()
+                    divergence = archive["divergence_step"].copy()
+                records.append((int(metadata["replicate"]), frames, divergence))
+            if branches is None:
+                raise ValueError(f"No recorded replicas: {folder / system}")
+            records.sort(key=lambda record: record[0])
+            if len({record[0] for record in records}) != len(records):
+                raise ValueError(f"Duplicate saved replicas: {folder / system}")
+            destination = folder / "analysis" / system
+            destination.mkdir(parents=True, exist_ok=True)
+            retained = retained_branch_indices(branches)
+            labels = condition_labels([branches[index] for index in retained])
+            for index, label in zip(retained, labels):
+                panels = {}
+                for replica, frames, divergence in records:
+                    if frames is None:
+                        panels[replica] = "Target not\nattained"
+                    elif divergence[index] >= 0 or not np.isfinite(frames[index]).all():
+                        panels[replica] = "Numerically\ndiverged"
+                    else:
+                        panels[replica] = frames[index]
+                path = destination / f"final_t{horizon}__{branches[index]}.png"
+                plot_final_population(
+                    path,
+                    panels,
+                    f"{morphology}: {system} | t={horizon} | n={len(records)}\n{label}",
+                    columns=args.columns,
+                )
+                print(f"Saved final population: {path}", flush=True)
+    if not found:
+        raise FileNotFoundError("No Experiment 2 manifests found")
+
+
 def analyze_attractor(args) -> None:
     analyze(args)
     plot(args)
@@ -1683,6 +1755,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Regenerate existing snapshot figures using saved data when available",
     )
     snapshots.set_defaults(handler=regenerate_snapshots)
+    final = commands.add_parser(
+        "final-snapshots", help="Show every saved replica's final state, one figure per condition"
+    )
+    final.add_argument("--columns", type=int, default=6)
+    final.set_defaults(handler=final_snapshots)
     preview = commands.add_parser(
         "preview-erasure", help="Plot anatomical erasure masks without NCA simulation"
     )
@@ -1708,7 +1785,17 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--target-iou-min", type=float, default=0.95)
         command.add_argument("--target-area-min", type=float, default=0.9)
         command.add_argument("--target-area-max", type=float, default=1.1)
-    for command in (training, running, analysis, plots, comparison, snapshots, preview, attractor):
+    for command in (
+        training,
+        running,
+        analysis,
+        plots,
+        comparison,
+        snapshots,
+        final,
+        preview,
+        attractor,
+    ):
         command.add_argument(
             "--morphologies", nargs="+", choices=MORPHOLOGIES, default=MORPHOLOGIES
         )
@@ -1721,7 +1808,7 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--checkpoint-root", default="checkpoints")
         command.add_argument("--data-dir", default="data")
         command.add_argument("--device", default="auto")
-    for command in (running, analysis, plots, comparison, snapshots, preview, attractor):
+    for command in (running, analysis, plots, comparison, snapshots, final, preview, attractor):
         command.add_argument("--output-root", default="reports/experiment_2")
     return parser
 

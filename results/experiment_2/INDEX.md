@@ -2,7 +2,7 @@
 
 Research question: does persistence-oriented training produce a more stable and robust latent dynamical regime around the mature morphology than a Growing NCA with continuous mature hidden-state restoration?
 
-This is a compact viewing bundle for gecko and butterfly. Population figures and summary tables use the 30 recorded stochastic rollout replicas per model. Only the three illustrative replicas already selected in each model's local `analysis` folder are published. These are rollout replicas of one checkpoint per model and morphology, not independent trainings. No simulations or analyses were rerun for this export.
+This is a compact viewing bundle for gecko and butterfly. Population figures and summary tables use the 30 recorded stochastic rollout replicas per model. Snapshot series and PCA figures are published only for the three illustrative replicas already selected in each model's local `analysis` folder; the final-population figures show all 30. These are rollout replicas of one checkpoint per model and morphology, not independent trainings. No simulations or analyses were rerun for this export.
 
 ## Start Here
 
@@ -19,6 +19,19 @@ Each selected replica folder contains morphology snapshots, hidden PCA in 2D and
 | Butterfly | [026](butterfly/persistent/replicate_026/), [010](butterfly/persistent/replicate_010/), [011](butterfly/persistent/replicate_011/) | [023](butterfly/growing_restore/replicate_023/), [006](butterfly/growing_restore/replicate_006/), [018](butterfly/growing_restore/replicate_018/) |
 
 Selection follows the saved figure-replica selection: the three finite control trajectories closest to median time-averaged log1p MSE and mean IoU, with IQR scaling. Selected IDs are published in `figure_replicas.csv`.
+
+## Final Populations
+
+Final RGBA state of all 30 replicas at step 10,000, one figure per model and condition. The figures are drawn from snapshots saved during the original runs; no simulation was rerun. A replica that diverged numerically or never reached the target would be marked in its panel; none did.
+
+| Morphology | Model | Control | Hidden noise | Anatomical erasure |
+| --- | --- | --- | --- | --- |
+| Gecko | Persistent NCA | [Control](gecko/persistent/final_t10000__control.png) | [10%](gecko/persistent/final_t10000__noise_0p1.png) / [25%](gecko/persistent/final_t10000__noise_0p25.png) | [Leg](gecko/persistent/final_t10000__erase_leg.png) / [Head](gecko/persistent/final_t10000__erase_head.png) / [Tail](gecko/persistent/final_t10000__erase_tail.png) / [Torso](gecko/persistent/final_t10000__erase_torso.png) |
+| Gecko | Growing NCA + restore | [Control](gecko/growing_restore/final_t10000__control.png) | [10%](gecko/growing_restore/final_t10000__noise_0p1.png) / [25%](gecko/growing_restore/final_t10000__noise_0p25.png) | [Leg](gecko/growing_restore/final_t10000__erase_leg.png) / [Head](gecko/growing_restore/final_t10000__erase_head.png) / [Tail](gecko/growing_restore/final_t10000__erase_tail.png) / [Torso](gecko/growing_restore/final_t10000__erase_torso.png) |
+| Butterfly | Persistent NCA | [Control](butterfly/persistent/final_t10000__control.png) | [10%](butterfly/persistent/final_t10000__noise_0p1.png) / [25%](butterfly/persistent/final_t10000__noise_0p25.png) | [Upper-left wing](butterfly/persistent/final_t10000__erase_upper_left_wing.png) / [Upper-right wing](butterfly/persistent/final_t10000__erase_upper_right_wing.png) / [Lower-left wing](butterfly/persistent/final_t10000__erase_lower_left_wing.png) / [Central body](butterfly/persistent/final_t10000__erase_central_body.png) |
+| Butterfly | Growing NCA + restore | [Control](butterfly/growing_restore/final_t10000__control.png) | [10%](butterfly/growing_restore/final_t10000__noise_0p1.png) / [25%](butterfly/growing_restore/final_t10000__noise_0p25.png) | [Upper-left wing](butterfly/growing_restore/final_t10000__erase_upper_left_wing.png) / [Upper-right wing](butterfly/growing_restore/final_t10000__erase_upper_right_wing.png) / [Lower-left wing](butterfly/growing_restore/final_t10000__erase_lower_left_wing.png) / [Central body](butterfly/growing_restore/final_t10000__erase_central_body.png) |
+
+Regenerate them from the recorded runs with `PYTHONPATH=src .venv/bin/python -m scripts.experiment_2 final-snapshots`.
 
 ## Experimental Protocol
 

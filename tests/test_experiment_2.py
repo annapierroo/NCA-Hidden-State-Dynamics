@@ -838,3 +838,75 @@ def test_paired_statistics_use_only_matching_eligible_seeds_and_count_failures()
         and row["endpoint"] == "morphology_retained_or_recovered"
     )
     assert growing["n_recorded"] == 3 and growing["n_eligible"] == 2
+
+
+def test_final_snapshots_show_every_replica_at_the_horizon(tmp_path, monkeypatch):
+    from dataclasses import asdict
+
+    from latent_nca import plotting
+
+    cfg = experiment.PairedRunSettings(reference_start=0, perturb_step=20, horizon=30)
+    folder = tmp_path / "gecko" / "default"
+    branches = ["control", "independent_control", "noise_0p1", "erase_leg"]
+    folder.mkdir(parents=True)
+    (folder / "manifest.json").write_text(json.dumps({"settings": asdict(cfg)}))
+    for system in experiment.SYSTEMS:
+        for replica in (0, 2):
+            result_dir = folder / system / f"replicate_{replica:03d}"
+            result_dir.mkdir(parents=True)
+            (result_dir / "metadata.json").write_text(
+                json.dumps({"status": "complete", "system": system, "replicate": replica})
+            )
+            snapshots = np.zeros((len(branches), 2, 4, 5, 5), np.float32)
+            snapshots[:, -1, 1] = 0.4
+            snapshots[:, -1, 3] = 1
+            divergence = np.full(len(branches), -1)
+            if replica == 2:
+                divergence[3] = 25
+            np.savez_compressed(
+                result_dir / "trajectories.npz",
+                branch_names=np.array(branches),
+                snapshot_steps=np.array([0, cfg.horizon]),
+                snapshots=snapshots,
+                divergence_step=divergence,
+            )
+        excluded = folder / system / "replicate_001"
+        excluded.mkdir()
+        (excluded / "metadata.json").write_text(
+            json.dumps({"status": "excluded", "system": system, "replicate": 1})
+        )
+        # A replica still running has a folder but no metadata yet.
+        (folder / system / "replicate_003").mkdir()
+
+    captured = {}
+    save = plotting.save_figure
+
+    def inspect(figure, path):
+        titles = [axis.get_title() for axis in figure.axes[:3]]
+        assert titles == ["Replica 000", "Replica 001", "Replica 002"]
+        np.testing.assert_allclose(figure.axes[0].images[0].get_array()[0, 0], [0, 0.4, 0])
+        assert not figure.axes[1].images
+        captured[path.relative_to(folder).as_posix()] = (
+            figure.axes[1].texts[0].get_text(),
+            figure.axes[2].texts[0].get_text() if figure.axes[2].texts else None,
+            figure.get_suptitle(),
+        )
+        save(figure, path)
+
+    monkeypatch.setattr(plotting, "save_figure", inspect)
+    args = Namespace(
+        output_root=tmp_path, morphologies=["gecko"], checkpoint_tag="default", columns=6
+    )
+    experiment.final_snapshots(args)
+
+    assert sorted(captured) == sorted(
+        f"analysis/{system}/final_t30__{name}.png"
+        for system in experiment.SYSTEMS
+        for name in ("control", "noise_0p1", "erase_leg")
+    )
+    excluded_note, diverged_note, title = captured["analysis/persistent/final_t30__erase_leg.png"]
+    assert excluded_note == "Target not\nattained"
+    assert diverged_note == "Numerically\ndiverged"
+    assert title == "gecko: persistent | t=30 | n=3\nErase leg"
+    assert captured["analysis/growing_restore/final_t30__control.png"][1] is None
+    assert all((folder / path).is_file() for path in captured)
