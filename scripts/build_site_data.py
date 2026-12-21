@@ -45,9 +45,7 @@ json.dump(exp1,open(O+"exp1.json","w"),separators=(",",":"))
 exp2={}
 for m in ["gecko","butterfly"]:
     rs=pd.read_csv(R+f"experiment_2/{m}/recovery_summary.csv")
-    pc=pd.read_csv(R+f"experiment_2/{m}/paired_model_comparison.csv")
-    pc=pc[["branch","endpoint","n_matched_evaluation_seeds","growing_minus_persistent_fraction","paired_bootstrap_ci95_low","paired_bootstrap_ci95_high"]]
-    exp2[m]={"recovery":recs(rs[["system","branch","endpoint","n_recorded","n_eligible","n_numerical_failures","successes","fraction","ci95_low","ci95_high","median_recovery_delay_after_exit"]]),"paired":recs(pc)}
+    exp2[m]={"recovery":recs(rs[["system","branch","endpoint","n_recorded","n_eligible","n_numerical_failures","successes","fraction","median_recovery_delay_after_exit"]])}
 json.dump(exp2,open(O+"exp2.json","w"),separators=(",",":"))
 # ---------- Exp 3
 exp3={}

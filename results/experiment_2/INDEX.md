@@ -76,8 +76,7 @@ A positive off-grid count means that tissue reaches the border, so the translati
 
 ## Supporting Files
 
-- `recovery_summary.csv`: endpoint-specific eligible counts, successes, numerical failures, recovery fractions with 95% Wilson intervals, and conditional recovery delays. Empty or `nan` values can indicate no eligible trajectories. The `matches_control` rows, at the end of the file, count replicas whose final RGBA was saved (30 per model and branch); they have no paired model comparison.
-- `paired_model_comparison.csv`: Growing-minus-Persistent success fractions on matched eligible rollout IDs, with 95% intervals from 5,000 paired bootstrap samples. No p-values are reported. Morphologies are not pooled.
+- `recovery_summary.csv`: endpoint-specific eligible counts, successes, numerical failures, recovery fractions and conditional recovery delays. Empty or `nan` values can indicate no eligible trajectories. The `matches_control` rows, at the end of the file, count replicas whose final RGBA was saved (30 per model and branch). Morphologies are not pooled.
 - `recovery_by_replica.csv`: individual rollout recovery outcomes and final metrics. The columns from `final_rgba_saved` onward are the shift-tolerant final-state comparisons described above.
 - `figure_replicas.csv`: the three selected illustrative replicas for each model.
 - PCA coordinate and explained-variance CSVs accompany each selected replica's figures.

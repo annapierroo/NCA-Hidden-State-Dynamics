@@ -140,6 +140,7 @@
     butterfly: [["control", "Unperturbed control"], ["noise_0p1", "Hidden noise 10%"], ["noise_0p25", "Hidden noise 25%"], ["erase_upper_left_wing", "Erase upper-left wing"], ["erase_upper_right_wing", "Erase upper-right wing"], ["erase_lower_left_wing", "Erase lower-left wing"], ["erase_central_body", "Erase central body"]],
   };
   const E2EP = [
+    ["matches_control", "Matches own control", "Fraction of replicates whose final alpha mask matches the unperturbed control of the same replicate after a shift of at most three cells (IoU at least 0.95, alive area within 10%)."],
     ["morphology_retained_or_recovered", "Shape retained or recovered", "Fraction of replicates whose morphology ends within the recovery criteria, whether or not it left them in between."],
     ["paired_hidden_return", "Hidden state returns to control", "Fraction of replicates whose hidden state returns to the paired unperturbed control (a hidden-state return implies shape recovery only if that control keeps the target)."],
     ["morphology_never_left_target", "Never left the target", "Fraction of replicates whose shape never left the recovery criteria after the perturbation."],
@@ -147,33 +148,31 @@
   ];
   const SYS = { persistent: ["Persistent NCA", "#2b5c8a"], growing_restore: ["Growing NCA + restoration", "#c0501a"] };
   const e2DefaultPert = (m) => new Set(["control", m === "gecko" ? "erase_torso" : "erase_central_body"]);
-  const e2 = { m: "gecko", ep: "morphology_retained_or_recovered", fig: "recovery", sys: new Set(["persistent", "growing_restore"]), pert: e2DefaultPert("gecko"), seed: 1 };
-  const fmtD = (p) => { if (!p) return "–"; const d = p.growing_minus_persistent_fraction, lo = p.paired_bootstrap_ci95_low, hi = p.paired_bootstrap_ci95_high; const s = (d > 0 ? "+" : d < 0 ? "−" : "") + Math.abs(d).toFixed(2); return Math.abs(hi - lo) < 1e-9 ? s : `${s} [${lo.toFixed(2)}, ${hi.toFixed(2)}]`; };
+  const e2 = { m: "gecko", ep: "matches_control", fig: "recovery", sys: new Set(["persistent", "growing_restore"]), pert: e2DefaultPert("gecko"), seed: 1 };
   function e2Draw() {
-    const rec = E2[e2.m].recovery, pair = E2[e2.m].paired, order = E2B[e2.m];
+    const rec = E2[e2.m].recovery, order = E2B[e2.m];
     const row = (sys, b) => rec.find((r) => r.system === sys && r.branch === b && r.endpoint === e2.ep);
     const box = $("#e2-chart"); box.innerHTML = "";
     const W = 900, rowH = 52, ml = 200, mr = 30, mt = 10, mb = 78, H = mt + order.length * rowH + mb, pw = W - ml - mr, X = (v) => ml + v * pw;
-    const svg = S("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Success fraction with Wilson intervals for each perturbation and model" });
+    const svg = S("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Success fraction for each perturbation and model" });
     [0, 0.25, 0.5, 0.75, 1].forEach((v) => svg.append(S("line", { x1: X(v), x2: X(v), y1: mt, y2: H - mb, class: "grid" }), S("text", { x: X(v), y: H - mb + 17, "text-anchor": "middle" }, v.toFixed(2))));
-    svg.append(S("text", { x: ml + pw / 2, y: H - mb + 38, "text-anchor": "middle" }, "Fraction of replicates (95% Wilson interval)"));
+    svg.append(S("text", { x: ml + pw / 2, y: H - mb + 38, "text-anchor": "middle" }, "Fraction of replicates"));
     order.forEach(([b, label], i) => {
       const cy = mt + i * rowH + rowH / 2; svg.append(S("text", { x: ml - 12, y: cy + 4, "text-anchor": "end", class: "lab" }, label));
       ["persistent", "growing_restore"].forEach((s, j) => {
         const r = row(s, b), y = cy + (j ? 9 : -9), col = SYS[s][1]; if (!r) return;
         if (r.fraction == null || !r.n_eligible) { svg.append(S("text", { x: ml + 6, y: y + 4, fill: "#6b7480", "font-size": 11.5 }, `${SYS[s][0]}: none eligible`)); return; }
-        svg.append(S("line", { x1: X(r.ci95_low), x2: X(r.ci95_high), y1: y, y2: y, stroke: col, "stroke-width": 2.4, "stroke-linecap": "round" }));
-        const c = S("circle", { cx: X(r.fraction), cy: y, r: 5, fill: col, stroke: "#fff", "stroke-width": 1 }); c.append(S("title", {}, `${SYS[s][0]}: ${r.successes}/${r.n_eligible} (${f2(r.fraction)}), 95% interval ${f2(r.ci95_low)}–${f2(r.ci95_high)}`)); svg.append(c);
+        const c = S("circle", { cx: X(r.fraction), cy: y, r: 5, fill: col, stroke: "#fff", "stroke-width": 1 }); c.append(S("title", {}, `${SYS[s][0]}: ${r.successes}/${r.n_eligible} (${f2(r.fraction)})`)); svg.append(c);
       });
     });
     let lx = ml; Object.values(SYS).forEach(([n, c]) => { svg.append(S("circle", { cx: lx, cy: H - mb + 62, r: 5, fill: c }), S("text", { x: lx + 10, y: H - mb + 66 }, n)); lx += 210; });
     box.appendChild(svg);
     const tr = order.map(([b, label]) => {
-      const a = row("persistent", b), g = row("growing_restore", b), p = pair.find((x) => x.branch === b && x.endpoint === e2.ep);
+      const a = row("persistent", b), g = row("growing_restore", b);
       const cell = (r) => (r && r.n_eligible ? `${r.successes}/${r.n_eligible}` : "–");
-      return `<tr><td>${label}</td><td>${cell(a)}</td><td>${cell(g)}</td><td>${fmtD(p)}</td></tr>`;
+      return `<tr><td>${label}</td><td>${cell(a)}</td><td>${cell(g)}</td></tr>`;
     }).join("");
-    $("#e2-table").innerHTML = "<thead><tr><th>Perturbation</th><th>Persistent</th><th>Growing + restoration</th><th>&Delta; (G+R − P) [95% bootstrap]</th></tr></thead><tbody>" + tr + "</tbody>";
+    $("#e2-table").innerHTML = "<thead><tr><th>Perturbation</th><th>Persistent</th><th>Growing + restoration</th></tr></thead><tbody>" + tr + "</tbody>";
     $("#e2-endpoint-desc").textContent = E2EP.find((x) => x[0] === e2.ep)[2];
     e2Fig();
   }

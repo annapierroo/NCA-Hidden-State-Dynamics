@@ -69,10 +69,8 @@ EPS = 1e-12
 # Seed offsets from the evaluation seed; each random stream of a replicate has its own range.
 CONTINUATION_SEED_OFFSET = 1_000_000
 PERTURBATION_SEED_OFFSET = 3_000_000
-BOOTSTRAP_SEED_OFFSET = 4_000_000
-# Endpoints counted per model without a paired comparison, with their eligibility column. They are
-# summarized after the bootstrap endpoints, so the comparison random stream is unchanged.
-COUNT_ONLY_ENDPOINTS = {"matches_control": "final_rgba_saved"}
+# Endpoints read from the saved final frame, with their eligibility column; summarized last.
+FINAL_STATE_ENDPOINTS = {"matches_control": "final_rgba_saved"}
 
 
 def condition_names(erasures: dict) -> tuple[str, ...]:
@@ -814,17 +812,8 @@ def result_folders(args):
                 yield morphology, folder
 
 
-def wilson_interval(successes: int, count: int) -> tuple[float, float]:
-    if not count:
-        return float("nan"), float("nan")
-    z = 1.959963984540054
-    p = successes / count
-    center = (p + z * z / (2 * count)) / (1 + z * z / count)
-    half = z * np.sqrt(p * (1 - p) / count + z * z / (4 * count * count)) / (1 + z * z / count)
-    return float(center - half), float(center + half)
-
-
-def summarize_recovery(rows: list[dict], bootstrap_samples: int, seed: int):
+def summarize_recovery(rows: list[dict]) -> list[dict]:
+    """Counts and success fractions per branch, endpoint and system, over eligible replicas."""
     endpoints = {
         "morphology_retained_or_recovered": "in_target_before_pulse",
         "morphology_never_left_target": "in_target_before_pulse",
@@ -840,15 +829,13 @@ def summarize_recovery(rows: list[dict], bootstrap_samples: int, seed: int):
         }
         for row in rows
     ]
-    summaries, comparisons = [], []
-    rng = np.random.default_rng(seed)
+    summaries = []
     branches = tuple(dict.fromkeys(row["branch"] for row in rows))
 
     def summarize(system, branch, endpoint, eligibility):
         selected = [r for r in rows if r["system"] == system and r["branch"] == branch]
         eligible = [r for r in selected if r[eligibility]]
         successes = sum(bool(r[endpoint]) for r in eligible)
-        low, high = wilson_interval(successes, len(eligible))
         delays = [
             r["first_morphology_recovery_delay"]
             for r in eligible
@@ -864,54 +851,23 @@ def summarize_recovery(rows: list[dict], bootstrap_samples: int, seed: int):
                 "n_numerical_failures": sum(r["numerical_divergence_step"] != "" for r in eligible),
                 "successes": successes,
                 "fraction": successes / len(eligible) if eligible else float("nan"),
-                "ci95_low": low,
-                "ci95_high": high,
                 "median_recovery_delay_after_exit": float(np.median(delays))
                 if delays and endpoint.startswith("morphology_")
                 else "",
                 "n_recovered_delays": len(delays) if endpoint.startswith("morphology_") else "",
             }
         )
-        return {r["replicate"]: r for r in eligible}
 
     for branch in branches:
         for endpoint, eligibility in endpoints.items():
-            by_system = {
-                system: summarize(system, branch, endpoint, eligibility) for system in SYSTEMS
-            }
-            pairs = sorted(by_system[SYSTEMS[0]].keys() & by_system[SYSTEMS[1]].keys())
-            if not pairs:
-                continue
-            delta = np.asarray(
-                [
-                    int(by_system[SYSTEMS[1]][i][endpoint])
-                    - int(by_system[SYSTEMS[0]][i][endpoint])
-                    for i in pairs
-                ]
-            )
-            boot = np.empty(bootstrap_samples)
-            for start in range(0, bootstrap_samples, 500):
-                indices = rng.integers(
-                    len(delta), size=(min(500, bootstrap_samples - start), len(delta))
-                )
-                boot[start : start + len(indices)] = delta[indices].mean(axis=1)
-            comparisons.append(
-                {
-                    "branch": branch,
-                    "endpoint": endpoint,
-                    "n_matched_evaluation_seeds": len(pairs),
-                    "growing_minus_persistent_fraction": float(delta.mean()),
-                    "paired_bootstrap_ci95_low": float(np.quantile(boot, 0.025)),
-                    "paired_bootstrap_ci95_high": float(np.quantile(boot, 0.975)),
-                    "bootstrap_samples": bootstrap_samples,
-                }
-            )
+            for system in SYSTEMS:
+                summarize(system, branch, endpoint, eligibility)
     for branch in branches:
-        for endpoint, eligibility in COUNT_ONLY_ENDPOINTS.items():
+        for endpoint, eligibility in FINAL_STATE_ENDPOINTS.items():
             if all(endpoint in row and eligibility in row for row in rows):
                 for system in SYSTEMS:
                     summarize(system, branch, endpoint, eligibility)
-    return summaries, comparisons
+    return summaries
 
 
 def analyze(args) -> None:
@@ -982,12 +938,8 @@ def analyze(args) -> None:
         if not rows:
             print(f"No completed trajectories in {folder}", flush=True)
             continue
-        summaries, comparisons = summarize_recovery(
-            rows, args.bootstrap_samples, cfg.seed + BOOTSTRAP_SEED_OFFSET
-        )
         write_csv(output / "recovery_by_replica.csv", rows)
-        write_csv(output / "recovery_summary.csv", summaries)
-        write_csv(output / "paired_model_comparison.csv", comparisons)
+        write_csv(output / "recovery_summary.csv", summarize_recovery(rows))
         save_json(
             output / "analysis_settings.json",
             {
@@ -1007,10 +959,8 @@ def analyze(args) -> None:
                 "These short-window checks are heuristics, not hypothesis tests.",
                 "recovery_time": "Delay from pulse, conditional on observed sustained recovery after exit; "
                 "unrecovered trajectories are counted, not assigned zero recovery time.",
-                "uncertainty": "95% Wilson intervals over endpoint-eligible rollout replicas; numerical "
-                "failures are nonreturns. Growing-minus-Persistent fraction on common eligible IDs, "
-                "with a 95% paired bootstrap interval.",
-                "bootstrap_samples": args.bootstrap_samples,
+                "uncertainty": "No intervals are reported: outcomes are counts and fractions over "
+                "endpoint-eligible rollout replicas; numerical failures are nonreturns.",
                 "scope": "One checkpoint pair; rollout replicas are not independent trainings. Morphologies "
                 "are not pooled. Raw latent distances may differ in scale across trained models.",
                 "figures": "Medians and IQR of finite replicas; missing/numerically diverged values are not "
@@ -1804,7 +1754,6 @@ def build_parser() -> argparse.ArgumentParser:
     analysis = commands.add_parser(
         "analyze", help="Morphological and hidden-state recovery statistics from recorded data"
     )
-    analysis.add_argument("--bootstrap-samples", type=int, default=5000)
     analysis.set_defaults(handler=analyze)
     plots = commands.add_parser(
         "plot", help="Population comparisons and selected per-replica figures"
@@ -1849,7 +1798,6 @@ def build_parser() -> argparse.ArgumentParser:
         "attractor",
         help="Summarize recovery and plot hidden PCA plus the two population comparisons",
     )
-    attractor.add_argument("--bootstrap-samples", type=int, default=5000)
     attractor.add_argument(
         "--replicates",
         nargs="+",
@@ -1892,8 +1840,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> None:
     args = build_parser().parse_args()
-    if getattr(args, "bootstrap_samples", 1) <= 0:
-        raise ValueError("bootstrap-samples must be positive")
     tag = getattr(args, "checkpoint_tag", "default")
     if tag in ("", ".", "..") or "/" in tag or "\\" in tag:
         raise ValueError("checkpoint-tag must be a single nonempty folder name")

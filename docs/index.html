@@ -58,8 +58,8 @@
   <h2>Summary of findings</h2>
   <div class="cards three">
     <div class="card static"><span class="tag">Experiment 1</span><p><b>Continuous restoration toward the mature state is the only intervention that sustains the mature pattern, and only in the gecko.</b> Unperturbed Growing NCAs leave the target regime after a median of 60&ndash;72 steps and subsequently over-grow. With restoration toward the mature state, 27 of 30 gecko replicates remain in the regime for the full 10,000 steps; in the butterfly, planaria and spider it delays the exit (median 138&ndash;192 steps), but all 30 replicates leave the regime. Freezing does not ensure stability, and freezing half of the hidden channels led to numerical divergence in the gecko.</p></div>
-    <div class="card static"><span class="tag">Experiment 2</span><p><b>Recovery depends on both morphology and model.</b> In the gecko, restoration repairs damage that the Persistent NCA does not (torso erasure: 30/30 versus 0/30 recovered). In the butterfly, the restored Growing NCA has already lost its shape without any perturbation, whereas the Persistent NCA recovers in every condition except erasure of the central body.</p></div>
-    <div class="card static"><span class="tag">Experiment 3</span><p><b>Donor hidden states bias local growth but do not specify anatomy.</b> Copying hidden vectors to a new site elicits growth there, but the outcome stays close to the intended anatomy in only one case, a second tail inserted in the gecko. In the planaria the growth response does not reproduce the intended structure.</p></div>
+    <div class="card static"><span class="tag">Experiment 2</span><p><b>Repair and maintenance are distinct.</b> The restored Growing gecko matches its unperturbed control after every perturbation (30 of 30). The Persistent gecko regenerates the leg, head and tail, but matches its control in only 9 of 30 replicates after 25% noise and 10 of 30 after torso erasure. The Persistent butterfly repairs every perturbation (30 of 30); after erasure of the central body it regrows displaced by one or two cells. The restored Growing butterfly remains recognizable, but tissue overgrows around it even without perturbation.</p></div>
+    <div class="card static"><span class="tag">Experiment 3</span><p><b>Donor hidden states can specify a local structure, depending on the model and the morphology.</b> In the gecko, the restored Growing NCA stays compact in all 30 replicates of every manipulation, and in three of the four the new structure resembles the donor. The Persistent NCA restores the original anatomy, keeps a compact modified structure or grows additional whole organisms. In the planaria both models overgrow.</p></div>
   </div>
 </section>
 
@@ -99,7 +99,7 @@
   <p class="muted" id="e2-endpoint-desc"></p>
   <div class="chartwrap"><div id="e2-chart" class="chart"></div></div>
   <div class="tablewrap"><table id="e2-table"></table></div>
-  <p class="muted small">Horizontal lines are 95% Wilson intervals for each model. &Delta; is the difference in success fraction (Growing + restoration minus Persistent) on matched evaluation seeds, with a paired bootstrap 95% interval (percentile method, 5,000 resamples). When all matched pairs differ in the same direction, or none differs, the interval is degenerate and only the difference is shown.</p>
+  <p class="muted small">For the restored Growing butterfly, &lsquo;Matches own control&rsquo; is not informative: tissue overgrows around the body differently in every run, including the control.</p>
 
   <h3>Supplementary figures</h3>
   <div class="controls" id="e2-fig-kind" role="group" aria-label="Figure"></div>
@@ -130,14 +130,14 @@
 <section id="limits">
   <h2>Limitations</h2>
   <ul class="tight">
-    <li><b>One checkpoint per model and morphology.</b> Differences between morphologies, and the reversal observed in Experiment 2, may be properties of specific checkpoints.</li>
-    <li><b>Parameters were not swept.</b> A single restoration strength (&beta; = 0.1), reset period (150 steps), early reference (step 16) and clamping duration (300 steps) were used.</li>
+    <li><b>One checkpoint per model and morphology.</b> Differences between morphologies, and the differences between models observed in Experiment 2, may be properties of specific checkpoints.</li>
+    <li><b>Limited parameter tuning.</b> The restoration strength (&beta; = 0.1) was selected on the gecko and not retuned for the other morphologies. Single values were used for the reset period (150 steps), the early reference (step 16) and the clamping duration (300 steps).</li>
     <li><b>Strict, morphology-specific regimes.</b> For the planaria the MSE bound is very tight, so leaving the regime can reflect a small loss of colour accuracy rather than of shape.</li>
     <li><b>Survivor effects.</b> Diverged runs are excluded from later medians and counted separately.</li>
     <li><b>PCA is descriptive.</b> Projections are fitted per model and replicate, on representative replicates.</li>
   </ul>
   <h2 id="repro">Code and data</h2>
-  <p>Code, configurations and result archives are available in the <a href="https://github.com/annapierroo/NCA-Hidden-State-Dynamics">repository</a>. The tables are generated from the published CSV files (<code>per_run_summary.csv</code>, <code>recovery_summary.csv</code>, <code>paired_model_comparison.csv</code>, and the Experiment 3 <code>per_run_summary.csv</code>) by <code>scripts/build_site_data.py</code>. The live simulations use the checkpoints and the geometry of the anatomical regions exported by <code>scripts/build_sim_data.py</code>.</p>
+  <p>Code, configurations and result archives are available in the <a href="https://github.com/annapierroo/NCA-Hidden-State-Dynamics">repository</a>. The tables are generated from the published CSV files (<code>per_run_summary.csv</code>, <code>recovery_summary.csv</code>, and the Experiment 3 <code>per_run_summary.csv</code>) by <code>scripts/build_site_data.py</code>. The live simulations use the checkpoints and the geometry of the anatomical regions exported by <code>scripts/build_sim_data.py</code>.</p>
 </section>
 </main>
 <footer><p><a href="https://github.com/annapierroo/NCA-Hidden-State-Dynamics">Source code and data</a></p></footer>

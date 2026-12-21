@@ -248,7 +248,6 @@ def test_short_synthetic_pipeline_and_offline_analysis(tmp_path, morphology):
         output_root=str(tmp_path),
         morphologies=[morphology],
         checkpoint_tag="default",
-        bootstrap_samples=20,
         replicates=[0],
     )
     experiment.analyze_attractor(args)
@@ -256,7 +255,6 @@ def test_short_synthetic_pipeline_and_offline_analysis(tmp_path, morphology):
     for name in (
         "recovery_by_replica.csv",
         "recovery_summary.csv",
-        "paired_model_comparison.csv",
         "analysis_settings.json",
         "exclusions.json",
         "figure_replicas.json",
@@ -265,6 +263,10 @@ def test_short_synthetic_pipeline_and_offline_analysis(tmp_path, morphology):
         "morphological_deviation_from_control.png",
     ):
         assert (output / name).is_file()
+    assert {path.name for path in output.glob("*.csv")} == {
+        "recovery_by_replica.csv",
+        "recovery_summary.csv",
+    }
     assert not (output / "hidden_cloud_distance.png").exists()
     for replica, original_hash in hashes.items():
         assert experiment.file_sha256(replica / "trajectories.npz") == original_hash
@@ -707,14 +709,8 @@ def test_morphology_and_paired_return_are_distinct_without_regime_classification
     assert rows[2]["first_paired_hidden_return_delay"] == 1
     assert not rows[3]["morphology_retained_or_recovered"]
     assert not rows[3]["paired_hidden_return"]
-    summaries, comparisons = experiment.summarize_recovery(
-        [
-            {"system": system, "replicate": 0, **row}
-            for system in experiment.SYSTEMS
-            for row in rows
-        ],
-        20,
-        5,
+    summaries = experiment.summarize_recovery(
+        [{"system": system, "replicate": 0, **row} for system in experiment.SYSTEMS for row in rows]
     )
     failure = next(
         r
@@ -725,8 +721,7 @@ def test_morphology_and_paired_return_are_distinct_without_regime_classification
     )
     assert failure["n_eligible"] == failure["n_numerical_failures"] == 1
     assert failure["successes"] == 0
-    assert all(row["endpoint"] != "hidden_reference_compatible" for row in summaries + comparisons)
-    assert all(row["growing_minus_persistent_fraction"] == 0 for row in comparisons)
+    assert all(row["endpoint"] != "hidden_reference_compatible" for row in summaries)
     metadata["local_pca"]["hidden"]["approximately_stationary_heuristic"] = False
     rows = experiment.recovery_rows(payload, metadata, cfg)
     assert not any(row["reference_stationary_heuristic"] for row in rows)
@@ -804,7 +799,7 @@ def test_legacy_metric_columns_are_read_by_name_and_never_overwritten(tmp_path):
     assert experiment.file_sha256(path) == before
 
 
-def test_paired_statistics_use_only_matching_eligible_seeds_and_count_failures():
+def test_recovery_counts_use_only_eligible_replicas_and_include_failures():
     cfg = replace(experiment.PairedRunSettings(), perturb_step=30, reference_start=8, horizon=270)
     payload, metadata = synthetic_recovery_payload(cfg)
     base = experiment.recovery_rows(payload, metadata, cfg)[2]
@@ -818,26 +813,38 @@ def test_paired_statistics_use_only_matching_eligible_seeds_and_count_failures()
                     "replicate": replicate,
                     "morphology_retained_or_recovered": system == "persistent",
                     "in_target_before_pulse": not (system == "growing_restore" and replicate == 2),
+                    "numerical_divergence_step": 100
+                    if system == "growing_restore" and replicate == 1
+                    else "",
                 }
             )
-    summaries, comparisons = experiment.summarize_recovery(rows, 100, 8)
-    comparison = next(
-        row for row in comparisons if row["endpoint"] == "morphology_retained_or_recovered"
+    summaries = experiment.summarize_recovery(rows)
+    persistent, growing = (
+        next(
+            row
+            for row in summaries
+            if row["system"] == system and row["endpoint"] == "morphology_retained_or_recovered"
+        )
+        for system in experiment.SYSTEMS
     )
-    assert comparison["n_matched_evaluation_seeds"] == 2
-    assert comparison["growing_minus_persistent_fraction"] == -1
-    assert comparison["paired_bootstrap_ci95_low"] == -1
-    assert comparison["paired_bootstrap_ci95_high"] == -1
-    assert comparison["bootstrap_samples"] == 100
-    assert "mcnemar_exact_p_value" not in comparison
-    assert not any(key.startswith("p_value") for key in comparison)
-    growing = next(
-        row
-        for row in summaries
-        if row["system"] == "growing_restore"
-        and row["endpoint"] == "morphology_retained_or_recovered"
-    )
+    assert persistent["n_recorded"] == persistent["n_eligible"] == persistent["successes"] == 3
+    assert persistent["fraction"] == 1 and persistent["n_numerical_failures"] == 0
+    # The ineligible replica is left out; the numerical failure stays in the denominator.
     assert growing["n_recorded"] == 3 and growing["n_eligible"] == 2
+    assert growing["n_numerical_failures"] == 1
+    assert growing["successes"] == growing["fraction"] == 0
+    assert tuple(growing) == (
+        "system",
+        "branch",
+        "endpoint",
+        "n_recorded",
+        "n_eligible",
+        "n_numerical_failures",
+        "successes",
+        "fraction",
+        "median_recovery_delay_after_exit",
+        "n_recovered_delays",
+    )
 
 
 def test_final_snapshots_show_every_replica_at_the_horizon(tmp_path, monkeypatch):
@@ -942,7 +949,7 @@ def test_final_state_rows_compare_each_branch_with_its_control_at_the_horizon():
     assert all("body_coverage" not in row for row in missing)
 
 
-def test_match_counts_leave_existing_summaries_and_bootstrap_stream_unchanged():
+def test_match_counts_are_added_after_the_unchanged_existing_summaries():
     cfg = replace(experiment.PairedRunSettings(), perturb_step=30, reference_start=8, horizon=270)
     payload, metadata = synthetic_recovery_payload(cfg)
     base = experiment.recovery_rows(payload, metadata, cfg)
@@ -958,17 +965,16 @@ def test_match_counts_leave_existing_summaries_and_bootstrap_stream_unchanged():
         for replicate in range(6)
         for row in base
     ]
-    before = experiment.summarize_recovery(rows, 200, 11)
+    before = experiment.summarize_recovery(rows)
     extended = [
         {**row, "final_rgba_saved": row["replicate"] < 5, "matches_control": row["replicate"] < 2}
         for row in rows
     ]
-    summaries, comparisons = experiment.summarize_recovery(extended, 200, 11)
+    summaries = experiment.summarize_recovery(extended)
     # repr compares NaN fractions of ineligible groups as equal.
-    assert repr(comparisons) == repr(before[1])
-    assert repr(summaries[: len(before[0])]) == repr(before[0])
-    added = summaries[len(before[0]) :]
+    assert repr(summaries[: len(before)]) == repr(before)
+    added = summaries[len(before) :]
     assert {row["endpoint"] for row in added} == {"matches_control"}
     assert len(added) == len(base) * len(experiment.SYSTEMS)
     assert all(row["n_recorded"] == 6 and row["n_eligible"] == 5 for row in added)
-    assert all(row["successes"] == 2 for row in added)
+    assert all(row["successes"] == 2 and row["fraction"] == 2 / 5 for row in added)
