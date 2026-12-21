@@ -92,6 +92,23 @@ the final 200 steps within that regime. Sustained entry requires 20 consecutive
 states satisfying the calibrated original-target criteria. An empty final metric
 indicates an unavailable numerically valid endpoint, not a zero error.
 
+## No-Effect Reference
+
+[no_effect_iou.csv](no_effect_iou.csv) gives, for every manipulation, the
+alpha-mask IoU between the original target and the analytical composite target.
+It is the IoU with the composite of a state that kept the original morphology,
+as if the manipulation had no effect. `removed_cells` counts the wound cells
+erased from the target and `copied_cells` the donor cells; `target_cells` and
+`composite_cells` are the alive cells (alpha > 0.1) of each mask. It needs no
+simulation and is not part of `export_manifest.json`:
+
+```bash
+PYTHONPATH=src:. .venv/bin/python -m scripts.experiment_3 no-effect
+```
+
+The command stops if Pillow 13 or newer is installed, because Pillow 13 changes
+the resized targets and the masks.
+
 ## Reproduce the Runs
 
 Use the existing Growing and Persistent checkpoints for both morphologies and

@@ -1,0 +1,8 @@
+morphology,manipulation,condition,wound_region,donor_region,removed_cells,copied_cells,target_cells,composite_cells,no_effect_iou
+gecko,transplant,transplant_leg_from_tail,leg,tail,50,85,508,543,0.8601769911504424
+gecko,transplant,transplant_head_from_leg,head,leg,101,50,508,457,0.8996062992125984
+gecko,transplant,transplant_tail_from_head,tail,head,85,101,508,524,0.9075785582255084
+gecko,insertion,insert_tail,,tail,0,85,508,593,0.8566610455311973
+planaria,transplant,transplant_head_from_tail,head,tail,114,99,334,319,0.8189415041782729
+planaria,transplant,transplant_tail_from_head,tail,head,99,114,334,349,0.8262032085561497
+planaria,insertion,insert_head,,head,0,114,334,448,0.7455357142857143

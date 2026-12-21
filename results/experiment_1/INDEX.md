@@ -59,6 +59,33 @@ Each morphology contains:
 - `conditions.csv` and `per_run_summary.csv`: eight conditions and 240 condition-by-replica summaries, including seeds, failures and final metrics.
 - `representative_selection.csv`: selection scores for all 30 replicas.
 - `core_morphology_metrics_n_valid.csv`: the number of valid replicas contributing to each metric over time.
+- `body_outside_metrics.csv`: final-state morphology inside and outside the target silhouette, one row per replica and condition (240 rows). It is computed from the saved RGBA snapshots at step 10,000 and leaves `per_run_summary.csv` unchanged.
+
+### Final Morphology Inside and Outside the Target
+
+`body_outside_metrics.csv` first aligns the final state with the target mask T
+(alpha > 0.1) by the integer translation, within ±3 cells on both axes, that
+maximizes their IoU. Translations pad with zeros, so tissue moved past the border
+leaves the grid; among equal IoUs the shortest shift wins. Columns:
+
+| Column | Definition |
+| --- | --- |
+| `body_shift_dy`, `body_shift_dx` | Translation applied to the state, in cells (rows, columns) |
+| `body_iou_shifted` | Alpha-mask IoU with T after the shift |
+| `body_coverage` | Alive cells inside T / cells of T |
+| `body_rgba_mse` | RGBA MSE over the cells of T, as `final_target_region_mse` but after the shift |
+| `outside_area` | Alive cells outside T / cells of T |
+| `body_cells_off_grid` | Alive cells pushed off the grid by the shift |
+
+Missing values mark numerically diverged rollouts. With a zero shift,
+`body_iou_shifted` and `body_rgba_mse` equal `final_alpha_iou` and
+`final_target_region_mse` up to float32 precision. When the final tissue reaches
+the border of the grid, as in most butterfly, planaria and spider conditions,
+the best shift sits at the ±3 limit and removes part of that tissue
+(`body_cells_off_grid` > 0): the alignment then has no anatomical meaning and
+`outside_area` underestimates the overgrowth. Regenerate the file from the local
+archives with
+`PYTHONPATH=src .venv/bin/python -m scripts.experiment_1 body-metrics --output-root results/experiment_1`.
 
 The published bundle contains images and analysis CSVs. Original configurations,
 calibrated thresholds, run metadata and export manifests remain local rather

@@ -153,6 +153,15 @@ PYTHONPATH=src .venv/bin/python -m scripts.experiment_3 run \
   --manipulation insertion --replicates 30 --horizon 6000
 ```
 
+Final-state metrics computed from saved archives, without simulation:
+
+```bash
+# Experiment 1: body coverage, RGBA MSE and outside area after alignment to the target
+PYTHONPATH=src .venv/bin/python -m scripts.experiment_1 body-metrics --output-root results/experiment_1
+# Experiment 3: IoU between original and composite targets (no-effect reference)
+PYTHONPATH=src .venv/bin/python -m scripts.experiment_3 no-effect
+```
+
 We write outputs to `reports/experiment_1`, `reports/experiment_2`, and
 `reports/experiment_3/{transplant,insertion}`. For completed runs, skip `run` to
 regenerate analyses from local archives. Experiment 1 PCA replays the selected
@@ -196,7 +205,7 @@ The experiment scripts contain the protocol of each experiment; the code they sh
 | --- | --- |
 | `models/`, `training/` | Growing NCA model, checkpoints and the Growing/Persistent training loops |
 | `data/` | target images, device selection and control of the random streams |
-| `evaluation/` | morphology metrics, the calibrated target regime, channel distances, event times |
+| `evaluation/` | morphology metrics, the calibrated target regime, channel distances, event times, shift-tolerant mask alignment |
 | `paired_systems.py` | Persistent vs. restored Growing NCA: settings, calibration, development to target |
 | `anatomy.py` | anatomical regions of the targets and the localized erasures of Experiment 2 |
 | `grafting.py` | transplant and insertion geometry of Experiment 3 |

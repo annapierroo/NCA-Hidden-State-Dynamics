@@ -56,11 +56,29 @@ Regenerate them from the recorded runs with `PYTHONPATH=src .venv/bin/python -m 
 
 Paired hidden return requires RMS distance <= 10% of the initial pulse distance for 20 consecutive steps and at least 95% of the final 200 steps below that threshold. It is undefined for zero initial distance, including the unperturbed control. This tests return toward the paired trajectory, not proof of return to a mathematical attractor.
 
+**Shift-tolerant final comparisons.** At step 10,000 the saved RGBA frame of each branch is compared with the control of the same replica, and with the target. A branch is moved by the integer translation, within ±3 cells on both axes, that maximizes the alpha-mask IoU (alpha > 0.1). Translations pad with zeros and never wrap around; among equal IoUs the shortest shift wins, so every control keeps the shift (0, 0) and IoU 1.
+
+| Column | Definition |
+| --- | --- |
+| `final_rgba_saved` | The final RGBA frame is saved; eligibility for `matches_control` |
+| `iou_control_raw` | IoU with the control mask without translation |
+| `iou_control_shifted`, `shift_dy`, `shift_dx` | Best IoU with the control mask and the translation applied to the branch |
+| `area_ratio_control` | Alive cells of the branch / alive cells of the control, before translation |
+| `matches_control` | `iou_control_shifted` >= 0.95 and abs(`area_ratio_control` - 1) <= 0.10; numerically diverged branches do not match |
+| `shift_cells_off_grid` | Alive cells pushed off the grid by the control translation |
+| `body_shift_dy`, `body_shift_dx`, `body_iou_shifted` | Translation that best aligns the state with the target mask T, and the resulting IoU |
+| `body_coverage` | Alive cells inside T / cells of T, after the body translation |
+| `body_rgba_mse` | RGBA MSE over the cells of T after the body translation |
+| `outside_area` | Alive cells outside T / cells of T, after the body translation |
+| `body_cells_off_grid` | Alive cells pushed off the grid by the body translation |
+
+A positive off-grid count means that tissue reaches the border, so the translation partly discards it and `outside_area` is a lower bound; this happens mostly for butterfly. Hidden channels are not saved at step 10,000, so there is no shifted hidden-state comparison. `analyze` adds these columns from the local archives without simulation.
+
 ## Supporting Files
 
-- `recovery_summary.csv`: endpoint-specific eligible counts, successes, numerical failures, recovery fractions with 95% Wilson intervals, and conditional recovery delays. Empty or `nan` values can indicate no eligible trajectories.
+- `recovery_summary.csv`: endpoint-specific eligible counts, successes, numerical failures, recovery fractions with 95% Wilson intervals, and conditional recovery delays. Empty or `nan` values can indicate no eligible trajectories. The `matches_control` rows, at the end of the file, count replicas whose final RGBA was saved (30 per model and branch); they have no paired model comparison.
 - `paired_model_comparison.csv`: Growing-minus-Persistent success fractions on matched eligible rollout IDs, with 95% intervals from 5,000 paired bootstrap samples. No p-values are reported. Morphologies are not pooled.
-- `recovery_by_replica.csv`: individual rollout recovery outcomes and final metrics.
+- `recovery_by_replica.csv`: individual rollout recovery outcomes and final metrics. The columns from `final_rgba_saved` onward are the shift-tolerant final-state comparisons described above.
 - `figure_replicas.csv`: the three selected illustrative replicas for each model.
 - PCA coordinate and explained-variance CSVs accompany each selected replica's figures.
 
