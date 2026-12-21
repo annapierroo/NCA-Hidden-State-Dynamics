@@ -365,6 +365,69 @@ def preview(args):
             )
 
 
+def pillow_version() -> str:
+    """Installed Pillow version; Pillow 13 resizes the targets differently (see pyproject.toml)."""
+    import PIL
+
+    if int(PIL.__version__.split(".")[0]) >= 13:
+        raise RuntimeError(
+            f"Pillow {PIL.__version__} changes the target masks; install Pillow < 13"
+        )
+    return PIL.__version__
+
+
+def no_effect_rows(morphology: str, target: np.ndarray, cfg: PairedRunSettings) -> list[dict]:
+    """Alpha-mask IoU between the original target and each analytical composite.
+
+    This is the IoU with the composite of a state that keeps the original morphology, as if the
+    manipulation had no effect. Removed cells are the wound; copied cells are the donor.
+    """
+    original = target[3] > cfg.alpha_threshold
+    rows = []
+    for manipulation in MANIPULATIONS:
+        _, plans = plan_grafts(morphology, target, cfg, manipulation)
+        for condition in build_conditions(plans, system="growing_restore")[1:]:
+            plan = plans[condition.wound]
+            composite = composite_target(target, condition, plans)[3] > cfg.alpha_threshold
+            union = int((original | composite).sum())
+            rows.append(
+                {
+                    "morphology": morphology,
+                    "manipulation": manipulation,
+                    "condition": condition.name,
+                    "wound_region": "" if manipulation == "insertion" else condition.wound,
+                    "donor_region": condition.donor,
+                    "removed_cells": int(plan["wound"].sum()),
+                    "copied_cells": int(plan["donor_pixels"]),
+                    "target_cells": int(original.sum()),
+                    "composite_cells": int(composite.sum()),
+                    "no_effect_iou": float((original & composite).sum() / union) if union else 1.0,
+                }
+            )
+    return rows
+
+
+def no_effect(args):
+    print(f"Pillow {pillow_version()}", flush=True)
+    cfg = PairedRunSettings()
+    rows = []
+    for morphology in args.morphologies:
+        target = load_distill_target(
+            Path(args.data_dir) / f"{morphology}.png", cfg.target_size, cfg.padding
+        )
+        rows.extend(no_effect_rows(morphology, target[0].numpy(), cfg))
+    output = Path(args.output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    write_csv(output, rows)
+    for row in rows:
+        print(
+            f"{row['morphology']}/{row['condition']}: removed {row['removed_cells']}, "
+            f"copied {row['copied_cells']}, no-effect IoU {row['no_effect_iou']:.3f}",
+            flush=True,
+        )
+    print(f"Saved {output}", flush=True)
+
+
 def summarize_replicate(payload, metadata, patience):
     rows = []
     for index, name in enumerate(payload["condition_names"]):
@@ -923,9 +986,15 @@ def main():
     )
     final.add_argument("--columns", type=int, default=6)
     final.set_defaults(handler=final_snapshots)
-    for sub in (training, running, previewing, plotting, final):
+    baseline = commands.add_parser(
+        "no-effect",
+        help="IoU between original and composite target masks for every manipulation; no simulation",
+    )
+    baseline.add_argument("--output", default="results/experiment_3/no_effect_iou.csv")
+    baseline.set_defaults(handler=no_effect)
+    for sub in (training, running, previewing, plotting, final, baseline):
         sub.add_argument("--morphologies", nargs="+", choices=MORPHOLOGIES, default=MORPHOLOGIES)
-    for sub in (training, running, previewing):
+    for sub in (training, running, previewing, baseline):
         sub.add_argument("--data-dir", default="data")
     for sub in (training, running):
         sub.add_argument("--checkpoint-root", default="checkpoints")

@@ -910,3 +910,65 @@ def test_final_snapshots_show_every_replica_at_the_horizon(tmp_path, monkeypatch
     assert title == "gecko: persistent | t=30 | n=3\nErase leg"
     assert captured["analysis/growing_restore/final_t30__control.png"][1] is None
     assert all((folder / path).is_file() for path in captured)
+
+
+def test_final_state_rows_compare_each_branch_with_its_control_at_the_horizon():
+    cfg = replace(experiment.PairedRunSettings(), perturb_step=30, reference_start=8, horizon=270)
+    payload, _ = synthetic_recovery_payload(cfg)
+    branches = len(payload["branch_names"])
+    frames = np.zeros((branches, 2, 4, 12, 12), dtype=np.float32)
+    frames[:, :, :, 4:8, 4:8] = 1
+    frames[1, 1] = 0
+    frames[1, 1, :, 5:9, 5:9] = 1  # same body moved by (1, 1)
+    frames[2, 1, :, 4:8, 4:8] = 0  # body lost
+    frames[3, 1] = np.nan  # numerical failure
+    payload["snapshot_steps"] = np.asarray([0, cfg.horizon])
+    payload["snapshots"] = frames
+    target = np.zeros((4, 12, 12))
+    target[:, 4:8, 4:8] = 1
+    rows = experiment.final_state_rows(payload, target, cfg)
+    assert rows[0]["matches_control"] and (rows[0]["shift_dy"], rows[0]["shift_dx"]) == (0, 0)
+    assert rows[0]["iou_control_raw"] == 1 and rows[0]["body_coverage"] == 1
+    assert rows[1]["matches_control"] and (rows[1]["shift_dy"], rows[1]["shift_dx"]) == (-1, -1)
+    assert rows[1]["iou_control_raw"] < 0.95
+    assert (rows[1]["body_shift_dy"], rows[1]["body_shift_dx"]) == (-1, -1)
+    assert rows[1]["body_coverage"] == 1 and rows[1]["outside_area"] == 0
+    assert not rows[2]["matches_control"] and rows[2]["area_ratio_control"] == 0
+    assert not rows[3]["matches_control"] and np.isnan(rows[3]["iou_control_shifted"])
+    assert all(row["final_rgba_saved"] for row in rows)
+    payload["snapshot_steps"] = np.asarray([0, 10])
+    missing = experiment.final_state_rows(payload, None, cfg)
+    assert not any(row["final_rgba_saved"] or row["matches_control"] for row in missing)
+    assert all("body_coverage" not in row for row in missing)
+
+
+def test_match_counts_leave_existing_summaries_and_bootstrap_stream_unchanged():
+    cfg = replace(experiment.PairedRunSettings(), perturb_step=30, reference_start=8, horizon=270)
+    payload, metadata = synthetic_recovery_payload(cfg)
+    base = experiment.recovery_rows(payload, metadata, cfg)
+    rng = np.random.default_rng(3)
+    rows = [
+        {
+            **row,
+            "system": system,
+            "replicate": replicate,
+            "morphology_retained_or_recovered": bool(rng.integers(2)),
+        }
+        for system in experiment.SYSTEMS
+        for replicate in range(6)
+        for row in base
+    ]
+    before = experiment.summarize_recovery(rows, 200, 11)
+    extended = [
+        {**row, "final_rgba_saved": row["replicate"] < 5, "matches_control": row["replicate"] < 2}
+        for row in rows
+    ]
+    summaries, comparisons = experiment.summarize_recovery(extended, 200, 11)
+    # repr compares NaN fractions of ineligible groups as equal.
+    assert repr(comparisons) == repr(before[1])
+    assert repr(summaries[: len(before[0])]) == repr(before[0])
+    added = summaries[len(before[0]) :]
+    assert {row["endpoint"] for row in added} == {"matches_control"}
+    assert len(added) == len(base) * len(experiment.SYSTEMS)
+    assert all(row["n_recorded"] == 6 and row["n_eligible"] == 5 for row in added)
+    assert all(row["successes"] == 2 for row in added)

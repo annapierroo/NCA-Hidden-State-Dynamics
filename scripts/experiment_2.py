@@ -28,7 +28,10 @@ from latent_nca.data.device import (
 from latent_nca.data.images import load_distill_target
 from latent_nca.evaluation import (
     CONTROL_METRIC_NAMES,
+    MAX_SHIFT,
     REGIME_METRIC_NAMES,
+    body_alignment,
+    control_alignment,
     control_metrics,
     first_sustained_step,
     in_target_regime,
@@ -67,6 +70,9 @@ EPS = 1e-12
 CONTINUATION_SEED_OFFSET = 1_000_000
 PERTURBATION_SEED_OFFSET = 3_000_000
 BOOTSTRAP_SEED_OFFSET = 4_000_000
+# Endpoints counted per model without a paired comparison, with their eligibility column. They are
+# summarized after the bootstrap endpoints, so the comparison random stream is unchanged.
+COUNT_ONLY_ENDPOINTS = {"matches_control": "final_rgba_saved"}
 
 
 def condition_names(erasures: dict) -> tuple[str, ...]:
@@ -750,6 +756,51 @@ def recovery_rows(payload: dict, metadata: dict, cfg: PairedRunSettings) -> list
     return rows
 
 
+def final_state_rows(
+    payload: dict, target: np.ndarray | None, cfg: PairedRunSettings
+) -> list[dict]:
+    """Final-state columns read from the saved RGBA snapshot at the horizon, one row per branch.
+
+    Each branch is compared with the control of the same replica after the best integer shift
+    (see ``latent_nca.evaluation.alignment``), and with the target silhouette when ``target`` is
+    given. Hidden channels are not saved at the horizon, so no hidden comparison is made here.
+    """
+    branches = [str(name) for name in payload["branch_names"]]
+    if branches[0] != "control":
+        raise ValueError("The first saved branch must be the unperturbed control")
+    steps = payload["snapshot_steps"].tolist() if "snapshot_steps" in payload else []
+    frames = (
+        payload["snapshots"][:, steps.index(cfg.horizon)].astype(np.float64)
+        if cfg.horizon in steps
+        else None
+    )
+    rows = []
+    for branch in range(len(branches)):
+        frame = None if frames is None else frames[branch]
+        row = {
+            "final_rgba_saved": frames is not None,
+            **control_alignment(frame, None if frames is None else frames[0], cfg.alpha_threshold),
+        }
+        if target is not None:
+            row.update(body_alignment(frame, target, cfg.alpha_threshold))
+        rows.append(row)
+    return rows
+
+
+def load_manifest_target(manifest: dict, morphology: str, cfg: PairedRunSettings):
+    """The run's target as float64 [4, H, W], checked against its recorded hash.
+
+    Looks at the recorded path, then at ``data/<morphology>.png``; manifests without a target
+    hash (synthetic tests) give None.
+    """
+    if "target_hash" not in manifest:
+        return None
+    for path in (Path(manifest.get("target_path", "")), Path("data") / f"{morphology}.png"):
+        if path.is_file() and file_sha256(path) == manifest["target_hash"]:
+            return state_to_float64(load_distill_target(path, cfg.target_size, cfg.padding))
+    raise FileNotFoundError(f"No target file matches the recorded hash for {morphology}")
+
+
 def result_folders(args):
     root = Path(args.output_root)
     for morphology in args.morphologies:
@@ -792,42 +843,42 @@ def summarize_recovery(rows: list[dict], bootstrap_samples: int, seed: int):
     summaries, comparisons = [], []
     rng = np.random.default_rng(seed)
     branches = tuple(dict.fromkeys(row["branch"] for row in rows))
+
+    def summarize(system, branch, endpoint, eligibility):
+        selected = [r for r in rows if r["system"] == system and r["branch"] == branch]
+        eligible = [r for r in selected if r[eligibility]]
+        successes = sum(bool(r[endpoint]) for r in eligible)
+        low, high = wilson_interval(successes, len(eligible))
+        delays = [
+            r["first_morphology_recovery_delay"]
+            for r in eligible
+            if r["morphology_recovered_after_exit"]
+        ]
+        summaries.append(
+            {
+                "system": system,
+                "branch": branch,
+                "endpoint": endpoint,
+                "n_recorded": len(selected),
+                "n_eligible": len(eligible),
+                "n_numerical_failures": sum(r["numerical_divergence_step"] != "" for r in eligible),
+                "successes": successes,
+                "fraction": successes / len(eligible) if eligible else float("nan"),
+                "ci95_low": low,
+                "ci95_high": high,
+                "median_recovery_delay_after_exit": float(np.median(delays))
+                if delays and endpoint.startswith("morphology_")
+                else "",
+                "n_recovered_delays": len(delays) if endpoint.startswith("morphology_") else "",
+            }
+        )
+        return {r["replicate"]: r for r in eligible}
+
     for branch in branches:
         for endpoint, eligibility in endpoints.items():
-            by_system = {}
-            for system in SYSTEMS:
-                selected = [r for r in rows if r["system"] == system and r["branch"] == branch]
-                eligible = [r for r in selected if r[eligibility]]
-                by_system[system] = {r["replicate"]: r for r in eligible}
-                successes = sum(bool(r[endpoint]) for r in eligible)
-                low, high = wilson_interval(successes, len(eligible))
-                delays = [
-                    r["first_morphology_recovery_delay"]
-                    for r in eligible
-                    if r["morphology_recovered_after_exit"]
-                ]
-                summaries.append(
-                    {
-                        "system": system,
-                        "branch": branch,
-                        "endpoint": endpoint,
-                        "n_recorded": len(selected),
-                        "n_eligible": len(eligible),
-                        "n_numerical_failures": sum(
-                            r["numerical_divergence_step"] != "" for r in eligible
-                        ),
-                        "successes": successes,
-                        "fraction": successes / len(eligible) if eligible else float("nan"),
-                        "ci95_low": low,
-                        "ci95_high": high,
-                        "median_recovery_delay_after_exit": float(np.median(delays))
-                        if delays and endpoint.startswith("morphology_")
-                        else "",
-                        "n_recovered_delays": len(delays)
-                        if endpoint.startswith("morphology_")
-                        else "",
-                    }
-                )
+            by_system = {
+                system: summarize(system, branch, endpoint, eligibility) for system in SYSTEMS
+            }
             pairs = sorted(by_system[SYSTEMS[0]].keys() & by_system[SYSTEMS[1]].keys())
             if not pairs:
                 continue
@@ -855,6 +906,11 @@ def summarize_recovery(rows: list[dict], bootstrap_samples: int, seed: int):
                     "bootstrap_samples": bootstrap_samples,
                 }
             )
+    for branch in branches:
+        for endpoint, eligibility in COUNT_ONLY_ENDPOINTS.items():
+            if all(endpoint in row and eligibility in row for row in rows):
+                for system in SYSTEMS:
+                    summarize(system, branch, endpoint, eligibility)
     return summaries, comparisons
 
 
@@ -875,7 +931,9 @@ def analyze(args) -> None:
     found = False
     for morphology, folder in result_folders(args):
         found = True
-        cfg = PairedRunSettings(**json.loads((folder / "manifest.json").read_text())["settings"])
+        manifest = json.loads((folder / "manifest.json").read_text())
+        cfg = PairedRunSettings(**manifest["settings"])
+        target = load_manifest_target(manifest, morphology, cfg)
         output = folder / "analysis"
         output.mkdir(exist_ok=True)
         rows, exclusions = [], []
@@ -911,8 +969,13 @@ def analyze(args) -> None:
                                 "perturbation_seed",
                             )
                         },
+                        **final_row,
                     }
-                    for row in recovery_rows(payload, metadata, cfg)
+                    for row, final_row in zip(
+                        recovery_rows(payload, metadata, cfg),
+                        final_state_rows(payload, target, cfg),
+                        strict=True,
+                    )
                 )
                 print(f"Analyzed {result_dir}", flush=True)
         save_json(output / "exclusions.json", exclusions)
@@ -952,6 +1015,20 @@ def analyze(args) -> None:
                 "are not pooled. Raw latent distances may differ in scale across trained models.",
                 "figures": "Medians and IQR of finite replicas; missing/numerically diverged values are not "
                 "imputed. PCA geometry alone does not prove an attractor or latent-regime recovery.",
+                "final_state_alignment": f"Columns after the seeds, from the saved RGBA snapshot at "
+                f"t={cfg.horizon}. Integer shifts within +/-{MAX_SHIFT} cells on both axes, zero padding "
+                "(no wrap-around); among equal IoUs the shortest shift wins. iou_control_raw / "
+                "iou_control_shifted: alpha-mask IoU with the same replica's control before / after "
+                "shifting the branch by (shift_dy, shift_dx). area_ratio_control: alive cells of the "
+                "branch / alive cells of the control, unshifted. matches_control: iou_control_shifted "
+                ">= 0.95 and |area_ratio_control - 1| <= 0.10; eligible when the final RGBA is saved, "
+                "numerically diverged branches count as non-matches. body_*: the state is shifted to "
+                "the IoU-best alignment with the target mask T, then body_coverage = alive cells in T / "
+                "|T|, outside_area = alive cells outside T / |T|, body_rgba_mse = RGBA MSE over T "
+                "(target-region MSE after alignment). shift_cells_off_grid / body_cells_off_grid: alive "
+                "cells pushed off the grid by the chosen shift; when positive, tissue reaches the "
+                "border and the alignment partly discards it. Hidden channels are not saved at the "
+                "horizon, so no shifted hidden comparison is reported.",
             },
         )
     if not found:

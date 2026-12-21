@@ -30,12 +30,14 @@ from latent_nca.data.device import get_device, seed_everything
 from latent_nca.data.images import load_distill_target
 from latent_nca.evaluation import (
     HIDDEN_CHANNEL_METRIC_NAMES,
+    MAX_SHIFT,
     MEASUREMENT_REVISION,
     METRIC_NAMES,
     MORPHOLOGY_METRIC_NAMES,
     VISIBLE_CHANNEL_METRIC_NAMES,
     MorphologyEvaluator,
     TargetRegime,
+    body_alignment,
     hidden_channel_metrics,
     survival_outcome,
     visible_channel_metrics,
@@ -2240,6 +2242,49 @@ def analyze_folder(folder: Path) -> None:
     save_json(folder / "excluded_replicates.json", {"replicas": excluded})
 
 
+def body_outside_rows(
+    payloads, conditions, target: np.ndarray, config: ExperimentConfig
+) -> list[dict[str, Any]]:
+    """Final-state morphology inside and outside the target silhouette, per replica and condition.
+
+    Reads the saved RGBA snapshot at the horizon (NaN after a numerical failure) and aligns it
+    to the target mask with the IoU-best integer shift; see ``latent_nca.evaluation.alignment``.
+    """
+    horizon = config.evaluation.horizon
+    rows = []
+    for payload in payloads:
+        steps = payload["snapshot_steps"].tolist()
+        if horizon not in steps:
+            raise ValueError(f"No saved snapshot at t={horizon}")
+        frames = payload["snapshots"][:, steps.index(horizon)].astype(np.float64)
+        for index, condition in enumerate(conditions):
+            rows.append(
+                {
+                    "replicate": payload["metadata"]["replicate"],
+                    "condition": condition.name,
+                    "step": horizon,
+                    **body_alignment(frames[index], target, config.model.alpha_threshold),
+                }
+            )
+    return rows
+
+
+def write_body_outside_metrics(folder: Path, output: Path) -> Path:
+    """Write ``body_outside_metrics.csv`` from saved snapshots; ``per_run_summary.csv`` is untouched."""
+    config, conditions, payloads, _ = _load_population(folder)
+    if file_sha256(config.target) != read_json(folder / "metadata.json")["target_sha256"]:
+        raise ValueError("Target image changed since this run; restore the original target")
+    target = (
+        load_distill_target(config.target, config.model.target_size, config.model.target_padding)[0]
+        .numpy()
+        .astype(np.float64)
+    )
+    output.mkdir(parents=True, exist_ok=True)
+    path = output / "body_outside_metrics.csv"
+    write_csv(path, body_outside_rows(payloads, conditions, target, config))
+    return path
+
+
 def run_experiment(config: ExperimentConfig) -> Path:
     config.validate()
     folder = Path(config.output_dir)
@@ -2513,6 +2558,13 @@ def plot(args: argparse.Namespace) -> None:
         plot_folder(Path(args.results_root) / morphology, robust=args.summary == "median-quantiles")
 
 
+def body_metrics(args: argparse.Namespace) -> None:
+    for morphology in args.morphologies:
+        output = Path(args.output_root or args.results_root) / morphology
+        path = write_body_outside_metrics(Path(args.results_root) / morphology, output)
+        print(f"Saved {path}", flush=True)
+
+
 def analyze_attractor(args: argparse.Namespace) -> None:
     if Path(args.analysis_name).name != args.analysis_name or args.analysis_name in {".", ".."}:
         raise ValueError("analysis-name must be a single folder name")
@@ -2588,11 +2640,16 @@ def build_parser() -> argparse.ArgumentParser:
         ("analyze", analyze),
         ("plot", plot),
         ("attractor", analyze_attractor),
+        ("body-metrics", body_metrics),
     ):
         help_text = {
             "analyze": "Write per-run results and exclusions from completed replicas.",
             "plot": "Generate core metrics, channel activity, representative snapshots and final galleries.",
             "attractor": "Generate full-state reference and pairwise PCA for every condition.",
+            "body-metrics": (
+                "Write final coverage, RGBA MSE and outside area of the target silhouette after a "
+                f"shift of at most {MAX_SHIFT} cells, from saved snapshots; no simulation."
+            ),
         }
         subparser = commands.add_parser(command, help=help_text[command])
         subparser.add_argument("--results-root", default="reports/experiment_1")
@@ -2600,6 +2657,11 @@ def build_parser() -> argparse.ArgumentParser:
         if command == "plot":
             subparser.add_argument(
                 "--summary", choices=("median-quantiles", "mean-sd"), default="median-quantiles"
+            )
+        if command == "body-metrics":
+            subparser.add_argument(
+                "--output-root",
+                help="Folder for <morphology>/body_outside_metrics.csv; default: --results-root",
             )
         if command == "attractor":
             replicas = subparser.add_mutually_exclusive_group()
