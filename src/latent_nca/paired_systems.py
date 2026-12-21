@@ -7,13 +7,12 @@ the replicate's own mature state after each update.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import torch
 
-from .artifacts import file_sha256, save_json
 from .data.device import get_device, seed_everything
 from .data.images import load_distill_target
 from .evaluation import (
@@ -24,7 +23,12 @@ from .evaluation import (
     state_to_float64,
 )
 from .models import GrowingNCA
-from .training.growing import TrainingConfig, train_growing, train_persistent
+from .training.growing import (
+    TrainingConfig,
+    save_training_metadata,
+    train_growing,
+    train_persistent,
+)
 
 SYSTEMS = ("persistent", "growing_restore")
 # Offset of the calibration seeds from the evaluation seed, so the two never overlap.
@@ -200,19 +204,15 @@ def train_missing_checkpoints(
                 flush=True,
             )
             trainer(model, target, config, output, output.with_name("loss.txt"))
-            save_json(
-                output.with_name("training_metadata.json"),
-                {
-                    "training": asdict(config),
-                    "seed": training_seed,
-                    "device": str(device),
-                    "target_sha256": file_sha256(target_path),
-                    "checkpoint_sha256": file_sha256(output),
-                    "torch": str(torch.__version__),
-                    "channels": 16,
-                    "hidden_size": 128,
-                    "target_size": 40,
-                    "padding": 16,
-                },
+            save_training_metadata(
+                output,
+                config,
+                seed=training_seed,
+                device=device,
+                target_path=target_path,
+                channels=16,
+                hidden_size=128,
+                target_size=40,
+                padding=16,
             )
             print(f"Saved {output}", flush=True)

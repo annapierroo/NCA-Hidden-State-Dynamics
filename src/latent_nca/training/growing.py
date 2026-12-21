@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import random
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import torch
 from torch import nn
 
+from latent_nca.artifacts import file_sha256, save_json
 from latent_nca.models import GrowingNCA
 from latent_nca.training.pool import damage_circles, make_seed_pool, replace_pool, sample_pool
 from latent_nca.training.rollout import rollout
@@ -63,6 +64,36 @@ def _finish_training(
     log_path.parent.mkdir(parents=True, exist_ok=True)
     log_path.write_text("\n".join(str(value) for value in losses) + "\n")
     return losses
+
+
+def save_training_metadata(
+    checkpoint_path: Path,
+    config: TrainingConfig,
+    *,
+    seed: int,
+    device: torch.device,
+    target_path: Path,
+    channels: int,
+    hidden_size: int,
+    target_size: int,
+    padding: int,
+) -> None:
+    """Describe a saved checkpoint in ``training_metadata.json``, next to it."""
+    save_json(
+        checkpoint_path.with_name("training_metadata.json"),
+        {
+            "training": asdict(config),
+            "seed": seed,
+            "device": str(device),
+            "target_sha256": file_sha256(target_path),
+            "checkpoint_sha256": file_sha256(checkpoint_path),
+            "torch": str(torch.__version__),
+            "channels": channels,
+            "hidden_size": hidden_size,
+            "target_size": target_size,
+            "padding": padding,
+        },
+    )
 
 
 def train_growing(

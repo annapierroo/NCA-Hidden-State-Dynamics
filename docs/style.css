@@ -20,6 +20,7 @@ h1{font-size:clamp(26px,4.2vw,40px);line-height:1.18;margin:.2em 0 .5em;letter-s
 h2{font-size:26px;line-height:1.25;margin:0 0 .6em;letter-spacing:-.005em}
 h3{font-size:18px;margin:2em 0 .4em}
 p{margin:.6em 0}
+.authors{font-size:15px;color:var(--muted);margin:0 0 1.2em}
 .lead{font-size:18px;max-width:70ch;color:#2b323b}
 .eyebrow{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--accent);font-weight:650;margin:0}
 .muted{color:var(--muted)} .small{font-size:13.5px}

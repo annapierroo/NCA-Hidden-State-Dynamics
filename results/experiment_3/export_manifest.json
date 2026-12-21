@@ -1,6 +1,8 @@
 {
   "schema_version": 1,
   "exported_on": "2026-11-09",
+  "updated_on": "2026-12-06",
+  "update_note": "The final_t6000__*.png figures were added on 2026-12-06 from the saved snapshots, without rerunning simulations. script_sha256 refers to the original export.",
   "source_root": "reports/experiment_3",
   "script": "scripts/experiment_3.py",
   "script_sha256": "a6a77013d7d76ca84128b084a8da6a15f438009a8099beaff396dfe2b0b68da5",

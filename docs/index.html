@@ -24,9 +24,10 @@
 <main id="main">
 <section class="hero" id="top">
   <h1>The Role of Hidden States in Morphological Stability, Recovery, and Reorganization in a Neural Cellular Automaton</h1>
+  <p class="authors">Anna Pierro, Benedikt Hartl, Léo Pio-Lopez, Michael Levin, Stefano Nichele</p>
   <p class="lead">Neural Cellular Automata (NCAs) grow and maintain a target morphology through a local, learned update rule. Each cell carries sixteen channels: four visible (RGBA) and twelve hidden. This page reports three experiments in which the twelve hidden channels of pretrained NCAs are manipulated at inference time, with the learned rule left unchanged, to characterize their role in morphological stability (Experiment 1), recovery from perturbation (Experiment 2) and reorganization after transplantation (Experiment 3).</p>
   <div class="cards three">
-    <a class="card" href="#exp1"><span class="tag">Experiment 1 &middot; Stability</span><h3>Can interventions on the hidden channels maintain a mature morphology?</h3><p>Four morphologies, eight interventions, horizon of 10,000 steps.</p></a>
+    <a class="card" href="#exp1"><span class="tag">Experiment 1 &middot; Stability</span><h3>Can interventions on the hidden channels maintain a mature morphology?</h3><p>Four morphologies, eight conditions, horizon of 10,000 steps.</p></a>
     <a class="card" href="#exp2"><span class="tag">Experiment 2 &middot; Recovery</span><h3>How do the hidden state and the morphology recover after noise and tissue loss?</h3><p>Persistent NCA compared with a Growing NCA under continuous restoration.</p></a>
     <a class="card" href="#exp3"><span class="tag">Experiment 3 &middot; Reorganization</span><h3>Can transplanted hidden states direct growth at a new location?</h3><p>Transplantation and insertion of hidden-state segments in gecko and planaria.</p></a>
   </div>
@@ -56,7 +57,7 @@
 <section id="glance">
   <h2>Summary of findings</h2>
   <div class="cards three">
-    <div class="card static"><span class="tag">Experiment 1</span><p><b>Continuous restoration is the only intervention that sustains the mature pattern.</b> Unperturbed Growing NCAs leave the target regime after a median of 60&ndash;72 steps and subsequently over-grow. With restoration toward the mature state, 27 of 30 gecko replicates remain in the regime for the full 10,000 steps. Freezing does not ensure stability, and freezing half of the hidden channels led to numerical divergence in the gecko.</p></div>
+    <div class="card static"><span class="tag">Experiment 1</span><p><b>Continuous restoration toward the mature state is the only intervention that sustains the mature pattern, and only in the gecko.</b> Unperturbed Growing NCAs leave the target regime after a median of 60&ndash;72 steps and subsequently over-grow. With restoration toward the mature state, 27 of 30 gecko replicates remain in the regime for the full 10,000 steps; in the butterfly, planaria and spider it delays the exit (median 138&ndash;192 steps), but all 30 replicates leave the regime. Freezing does not ensure stability, and freezing half of the hidden channels led to numerical divergence in the gecko.</p></div>
     <div class="card static"><span class="tag">Experiment 2</span><p><b>Recovery depends on both morphology and model.</b> In the gecko, restoration repairs damage that the Persistent NCA does not (torso erasure: 30/30 versus 0/30 recovered). In the butterfly, the restored Growing NCA has already lost its shape without any perturbation, whereas the Persistent NCA recovers in every condition except erasure of the central body.</p></div>
     <div class="card static"><span class="tag">Experiment 3</span><p><b>Donor hidden states bias local growth but do not specify anatomy.</b> Copying hidden vectors to a new site elicits growth there, but the outcome stays close to the intended anatomy in only one case, a second tail inserted in the gecko. In the planaria the growth response does not reproduce the intended structure.</p></div>
   </div>

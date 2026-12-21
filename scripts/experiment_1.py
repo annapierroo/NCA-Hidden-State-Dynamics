@@ -12,7 +12,7 @@ import tempfile
 import warnings
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -655,7 +655,7 @@ def _run_branch(
 def _metadata(config: ExperimentConfig, device: torch.device) -> dict[str, Any]:
     return {
         "experiment": config.name,
-        "created_utc": datetime.now(timezone.utc).isoformat(),
+        "created_utc": datetime.now(UTC).isoformat(),
         "checkpoint": str(Path(config.checkpoint).resolve()),
         "checkpoint_sha256": file_sha256(config.checkpoint),
         "target": str(Path(config.target).resolve()),

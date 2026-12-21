@@ -65,8 +65,7 @@ calibrated thresholds, run metadata and export manifests remain local rather
 than exposing local machine paths in this viewing bundle.
 
 Raw `.npz`/`.pt` trajectories and intermediate caches remain local. This is a
-viewing and interpretation bundle, not a complete raw-data deposit. No Experiment
-2, beta-restoration or MPC results are included.
+viewing and interpretation bundle, not a complete raw-data deposit.
 
 ## Updated PCA
 
@@ -96,11 +95,11 @@ representative replica selected for each morphology's snapshots.
   fitted PCA models and binary coordinate archives remain local. PCA geometry
   alone does not prove a mathematical attractor.
 
-Command used to generate these full-state PCA results from the corrected archives:
+This command regenerates these full-state PCA results from the local archives:
 
 ```bash
-PYTHONPATH=src .venv/bin/python scripts/experiment_1.py attractor \
-  --results-root "$HOME/Downloads/NCA_recovery/experiment_1_corrected_2026-10-17" \
+PYTHONPATH=src .venv/bin/python -m scripts.experiment_1 attractor \
+  --results-root reports/experiment_1 \
   --morphologies gecko butterfly planaria spider \
   --crop-size 0 \
   --record-every 10 \

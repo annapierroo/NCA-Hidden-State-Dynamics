@@ -1,5 +1,7 @@
 # The Role of Hidden States in Morphological Stability, Recovery, and Reorganization in a Neural Cellular Automaton
 
+Anna Pierro, Benedikt Hartl, Léo Pio-Lopez, Michael Levin, Stefano Nichele
+
 We investigate how hidden cellular states contribute to morphological stability
 and recovery in Neural Cellular Automata. Using trained models, we manipulate
 these internal states and observe how visible patterns evolve over time.
@@ -121,7 +123,7 @@ Upstream implementations and their licenses are preserved under `vendor/`.
 
 ## Run the Experiments
 
-Use Python 3.10 or newer and install the analysis dependencies:
+Use Python 3.11 or newer and install the analysis dependencies:
 
 ```bash
 python -m venv .venv
@@ -158,6 +160,11 @@ trajectories; Experiment 2 control comparisons may replay missing data.
 Experiment 3 uses `plot --manipulation transplant` or `plot --manipulation insertion`.
 Add `--morphologies` followed by names to process a subset. PCA figures use
 representative replicas by default; population statistics use all included rollouts.
+
+The run archives are not in the repository. The PCA command in
+[results/experiment_1/INDEX.md](results/experiment_1/INDEX.md) reads them from
+`reports/experiment_1`, so it works only after executing `run` or copying the
+archives there.
 
 ## Tests
 
